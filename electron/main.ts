@@ -118,12 +118,13 @@ function registerIpcHandlers(): void {
           // Clear synchronously before awaiting so concurrent confirm cannot persist stale state
           lastAppliedDisplays = null
           try {
-            const connected = await getCurrentConnectedNames()
+            const live = await client.getMonitors().catch(() => null)
+            const connected = live?.map((d) => d.name)
             const filtered = connected
               ? restored.filter((d) => connected.includes(d.name))
               : restored
             const safe = validateAndNormalizeLayout(filtered).displays
-            await client.applyDisplays(safe)
+            await client.applyDisplays(safe, live ?? undefined)
             sendToWindow('rollback:completed', safe)
           } catch {
             sendToWindow('rollback:tick', 0)

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
@@ -15,8 +15,10 @@ export type CommandRunner = (cmd: string, args: string[]) => Promise<string>
 export interface HyprlandClientOptions {
   sleep?: (ms: number) => Promise<void>
   fallbackWallpaperPath?: string
+  fallbackWallpaperPaths?: string[]
   fileExists?: (path: string) => Promise<boolean>
   hyprlandConfigPath?: string
+  spawnDetached?: (cmd: string, args: string[]) => void
 }
 
 interface RawHyprMonitor {
@@ -120,22 +122,39 @@ const defaultFileExists = async (path: string): Promise<boolean> => {
   }
 }
 
+const defaultSpawnDetached = (cmd: string, args: string[]): void => {
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
+  child.on('error', () => {})
+  child.unref()
+}
+
 export class HyprlandClient {
   private readonly runner: CommandRunner
   private readonly sleep: (ms: number) => Promise<void>
-  private readonly fallbackWallpaperPath: string
+  private readonly fallbackWallpaperPaths: string[]
   private readonly fileExists: (path: string) => Promise<boolean>
   private readonly hyprlandConfigPath: string
+  private readonly spawnDetached: (cmd: string, args: string[]) => void
   private baseNoHardwareCursors: number | null = null
+  private lastWallpaperPath: string | null = null
 
   constructor(runner: CommandRunner = defaultRunner, opts?: HyprlandClientOptions) {
     this.runner = runner
     this.sleep = opts?.sleep ?? defaultSleep
-    this.fallbackWallpaperPath =
-      opts?.fallbackWallpaperPath ?? join(homedir(), '.config/hypr/wallpaper_effects/.wallpaper_current')
+    if (opts?.fallbackWallpaperPaths) {
+      this.fallbackWallpaperPaths = opts.fallbackWallpaperPaths
+    } else if (opts?.fallbackWallpaperPath) {
+      this.fallbackWallpaperPaths = [opts.fallbackWallpaperPath]
+    } else {
+      this.fallbackWallpaperPaths = [
+        join(homedir(), '.config/rofi/.current_wallpaper'),
+        join(homedir(), '.config/hypr/wallpaper_effects/.wallpaper_current')
+      ]
+    }
     this.fileExists = opts?.fileExists ?? defaultFileExists
     this.hyprlandConfigPath =
       opts?.hyprlandConfigPath ?? join(homedir(), '.config/hypr/hyprland.lua')
+    this.spawnDetached = opts?.spawnDetached ?? defaultSpawnDetached
   }
 
   async getMonitors(): Promise<DisplayConfig[]> {
@@ -172,22 +191,44 @@ end`
         for (const line of stdout.split(/\r?\n/)) {
           const imgMatch = /image:\s*(.+?)\s*$/i.exec(line)
           if (imgMatch && imgMatch[1]) {
-            return imgMatch[1].trim()
+            const found = imgMatch[1].trim()
+            this.lastWallpaperPath = found
+            return found
           }
         }
       }
     } catch {
-      // Fall through to fallback wallpaper path
+      // Fall through to remembered / fallback wallpaper path
     }
 
     try {
-      if (await this.fileExists(this.fallbackWallpaperPath)) {
-        return this.fallbackWallpaperPath
+      if (this.lastWallpaperPath && (await this.fileExists(this.lastWallpaperPath))) {
+        return this.lastWallpaperPath
+      }
+      for (const candidate of this.fallbackWallpaperPaths) {
+        if (await this.fileExists(candidate)) {
+          this.lastWallpaperPath = candidate
+          return candidate
+        }
       }
     } catch {
       // Ignore fs errors
     }
     return null
+  }
+
+  private async querySwwwOutputs(): Promise<Set<string>> {
+    const stdout = await this.runner('swww', ['query'])
+    const seen = new Set<string>()
+    if (typeof stdout === 'string') {
+      for (const line of stdout.split(/\r?\n/)) {
+        const outMatch = /^:\s*([^:]+):/.exec(line.trim())
+        if (outMatch && outMatch[1]) {
+          seen.add(outMatch[1].trim())
+        }
+      }
+    }
+    return seen
   }
 
   private async syncWallpaperToOutputs(
@@ -197,34 +238,52 @@ end`
     const targets = outputs.filter((d) => !d.disabled && !d.mirrorOf)
     if (!wallPath || targets.length === 0) return
 
-    try {
-      let seen = new Set<string>()
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const stdout = await this.runner('swww', ['query'])
-        seen = new Set<string>()
-        if (typeof stdout === 'string') {
-          for (const line of stdout.split(/\r?\n/)) {
-            const outMatch = /^:\s*([^:]+):/.exec(line.trim())
-            if (outMatch && outMatch[1]) {
-              seen.add(outMatch[1].trim())
-            }
-          }
-        }
+    let allSeen = false
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const seen = await this.querySwwwOutputs()
         if (targets.every((d) => seen.has(d.name))) {
+          allSeen = true
           break
         }
+      } catch {
+        break
+      }
+      if (attempt < 2) {
         await this.sleep(150)
       }
-    } catch {
-      // Daemon not running or query failed
-      return
+    }
+
+    if (!allSeen) {
+      try {
+        await this.runner('swww', ['kill']).catch(() => '')
+        await this.sleep(150)
+        this.spawnDetached('swww-daemon', ['--format', 'argb'])
+        for (let attempt = 0; attempt < 15; attempt += 1) {
+          try {
+            const seen = await this.querySwwwOutputs()
+            if (seen.size > 0 && targets.every((d) => seen.has(d.name))) {
+              break
+            }
+          } catch {
+            // Daemon socket not ready yet
+          }
+          await this.sleep(120)
+        }
+      } catch {
+        // Best-effort daemon restart
+      }
     }
 
     for (const d of targets) {
       try {
         await this.runner('swww', ['img', '-o', d.name, wallPath, '--transition-type', 'none'])
       } catch {
-        // Best-effort per-output wallpaper paint
+        try {
+          await this.runner('swww', ['img', wallPath, '--transition-type', 'none'])
+        } catch {
+          // Best-effort per-output wallpaper paint
+        }
       }
     }
   }
@@ -267,12 +326,10 @@ end`
     await this.runner('hyprctl', ['eval', `hl.config({ cursor = { no_hardware_cursors = ${value} } })`])
   }
 
-  private async syncHardwareCursors(
-    enableFirst: DisplayConfig[],
+  private async prepareHardwareCursorsBeforeTransition(
     previousSnapshot?: DisplayConfig[]
-  ): Promise<void> {
+  ): Promise<number | null> {
     try {
-      const hasMirror = enableFirst.some((d) => !d.disabled && Boolean(d.mirrorOf))
       const prevHadMirror = Boolean(previousSnapshot?.some((d) => !d.disabled && Boolean(d.mirrorOf)))
       const current = await this.getNoHardwareCursors()
 
@@ -289,18 +346,36 @@ end`
         }
       }
 
+      // Always disable hardware cursors BEFORE monitor rules so KMS cursor planes are cleared
+      // while external outputs are still active and non-mirrored.
+      await this.setNoHardwareCursors(1)
+      if (current !== 1) {
+        await this.sleep(100)
+      }
+      return current
+    } catch {
+      // Best-effort hardware cursor preparation
+      return null
+    }
+  }
+
+  private async finalizeHardwareCursorsAfterTransition(
+    enableFirst: DisplayConfig[],
+    preCurrent: number | null
+  ): Promise<void> {
+    try {
+      const hasMirror = enableFirst.some((d) => !d.disabled && Boolean(d.mirrorOf))
       if (hasMirror) {
-        await this.setNoHardwareCursors(1)
-      } else {
-        await this.setNoHardwareCursors(1)
-        await this.sleep(80)
-        const restore = this.baseNoHardwareCursors ?? current
-        if (restore !== null && restore !== 1) {
-          await this.setNoHardwareCursors(restore)
-        }
+        // Keep hardware cursors off while mirroring to prevent frozen ghost cursors.
+        return
+      }
+      await this.sleep(100)
+      const restore = this.baseNoHardwareCursors ?? preCurrent
+      if (restore !== null && restore !== 1) {
+        await this.setNoHardwareCursors(restore)
       }
     } catch {
-      // Best-effort hardware cursor sync
+      // Best-effort hardware cursor restore
     }
   }
 
@@ -308,8 +383,31 @@ end`
     const { enableFirst, disableLast } = orderApplyOperations(displays)
     // Capture current wallpaper BEFORE disabling any output so swww query still sees it
     const wallPath = enableFirst.length > 0 ? await this.resolveWallpaperPath() : null
+    // Disable hardware cursors BEFORE any monitor modeset/mirror transition
+    const preCursorMode =
+      enableFirst.length > 0 ? await this.prepareHardwareCursorsBeforeTransition(previousSnapshot) : null
 
     try {
+      // Hyprland may fail to re-broadcast wl_output when a monitor leaves mirror mode in place.
+      // Power-cycle un-mirroring outputs while another monitor stays active so layer clients see them.
+      const prevActiveCount = previousSnapshot
+        ? previousSnapshot.filter((d) => !d.disabled).length
+        : 0
+      const unmirroring =
+        previousSnapshot && prevActiveCount > 1
+          ? enableFirst.filter((d) => {
+              if (d.disabled || d.mirrorOf) return false
+              const prev = previousSnapshot.find((p) => p.name === d.name)
+              return Boolean(prev && !prev.disabled && prev.mirrorOf)
+            })
+          : []
+      if (unmirroring.length > 0 && unmirroring.length < prevActiveCount) {
+        for (const d of unmirroring) {
+          await this.evalMonitorRule({ ...d, disabled: true, mirrorOf: null })
+        }
+        await this.sleep(200)
+      }
+
       const nonMirrored = enableFirst.filter((d) => !d.mirrorOf)
       const shouldStage = disableLast.length > 0 || nonMirrored.length > 1
 
@@ -346,8 +444,8 @@ end`
       }
 
       if (enableFirst.length > 0) {
-        await this.syncHardwareCursors(enableFirst, previousSnapshot)
         await this.syncWallpaperToOutputs(enableFirst, wallPath)
+        await this.finalizeHardwareCursorsAfterTransition(enableFirst, preCursorMode)
       }
     } catch (error) {
       if (previousSnapshot && previousSnapshot.length > 0) {
