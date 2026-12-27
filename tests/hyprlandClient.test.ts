@@ -1,0 +1,99 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest'
+import { HyprlandClient, parseHyprctlMonitorsJson } from '../electron/hyprland/client'
+import type { DisplayConfig } from '../src/types/display'
+
+const sampleJson = JSON.stringify([
+  {
+    id: 0,
+    name: 'eDP-1',
+    description: 'Najing CEC Panda FPD Technology CO. ltd 0x0057',
+    make: 'Najing',
+    model: '0x0057',
+    serial: '',
+    width: 1920,
+    height: 1080,
+    refreshRate: 59.999,
+    x: 0,
+    y: 0,
+    scale: 1,
+    transform: 0,
+    focused: true,
+    disabled: false,
+    mirrorOf: 'none',
+    availableModes: ['1920x1080@60.00Hz', '1920x1080@47.99Hz']
+  },
+  {
+    id: 1,
+    name: 'HDMI-A-1',
+    description: 'Iiyama North America PL3480WQ 1222535100116',
+    make: 'Iiyama North America',
+    model: 'PL3480WQ',
+    serial: '1222535100116',
+    width: 3440,
+    height: 1440,
+    refreshRate: 59.999,
+    x: 1920,
+    y: 0,
+    scale: 1,
+    transform: 0,
+    focused: false,
+    disabled: false,
+    mirrorOf: 'none',
+    availableModes: ['3440x1440@60.00Hz', '2560x1440@120.00Hz']
+  }
+])
+
+describe('HyprlandClient', () => {
+  it('parseHyprctlMonitorsJson maps mirrorOf="none" to null and preserves serial/availableModes/transform', () => {
+    const parsed = parseHyprctlMonitorsJson(sampleJson)
+    expect(parsed).toHaveLength(2)
+    expect(parsed[0].mirrorOf).toBeNull()
+    expect(parsed[0].refreshRate).toBe(60)
+    expect(parsed[1].serial).toBe('1222535100116')
+    expect(parsed[1].availableModes).toEqual(['3440x1440@60.00Hz', '2560x1440@120.00Hz'])
+    expect(parsed[1].transform).toBe(0)
+  })
+
+  it('applyDisplays runs hyprctl eval for enabled outputs before disabled outputs', async () => {
+    const calls: string[][] = []
+    const runner = vi.fn(async (_cmd: string, args: string[]) => {
+      calls.push(args)
+      return 'ok'
+    })
+    const client = new HyprlandClient(runner)
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    displays[0].disabled = true
+    displays[1].x = 0
+
+    await client.applyDisplays(displays)
+    expect(calls).toHaveLength(2)
+    expect(calls[0][0]).toBe('eval')
+    expect(calls[0][1]).toContain('output = "HDMI-A-1"')
+    expect(calls[1][0]).toBe('eval')
+    expect(calls[1][1]).toContain('output = "eDP-1"')
+    expect(calls[1][1]).toContain('disabled = true')
+  })
+
+  it('applyDisplays rolls back previous state when second hyprctl eval throws', async () => {
+    const prevDisplays: DisplayConfig[] = parseHyprctlMonitorsJson(sampleJson)
+    let evalCount = 0
+    const executed: string[] = []
+    const runner = vi.fn(async (_cmd: string, args: string[]) => {
+      if (args[0] === 'monitors') return sampleJson
+      evalCount += 1
+      executed.push(args[1])
+      if (evalCount === 2) {
+        throw new Error('hyprctl eval failed')
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner)
+    const target: DisplayConfig[] = prevDisplays.map((d, i) => ({ ...d, disabled: i === 0 }))
+
+    await expect(client.applyDisplays(target, prevDisplays)).rejects.toThrow('hyprctl eval failed')
+    expect(executed.length).toBeGreaterThanOrEqual(4)
+    expect(executed.slice(-2).some((s) => s.includes('output = "eDP-1"'))).toBe(true)
+  })
+})
