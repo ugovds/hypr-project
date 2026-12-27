@@ -49,7 +49,7 @@ function assertValidDisplay(display: DisplayConfig): void {
 
 export function formatMonitorRuleLua(
   display: DisplayConfig,
-  opts?: { useConnectorName?: boolean }
+  opts?: { useConnectorName?: boolean; positionOverride?: string }
 ): string {
   assertValidDisplay(display)
   const outputKey = opts?.useConnectorName ? display.name : selectMonitorOutputKey(display)
@@ -59,9 +59,12 @@ export function formatMonitorRuleLua(
     fields.push('    disabled = true,')
     fields.push('    mirror = "",')
   } else {
+    const position =
+      opts?.positionOverride ??
+      (display.mirrorOf ? 'auto' : `${Math.round(display.x)}x${Math.round(display.y)}`)
     fields.push('    disabled = false,')
     fields.push(`    mode = "${display.width}x${display.height}@${formatHz(display.refreshRate)}",`)
-    fields.push(`    position = "${Math.round(display.x)}x${Math.round(display.y)}",`)
+    fields.push(`    position = "${position}",`)
     fields.push(`    scale = ${display.scale},`)
     fields.push(`    transform = ${display.transform},`)
     fields.push(`    mirror = "${display.mirrorOf ? escapeLuaString(display.mirrorOf) : ''}",`)

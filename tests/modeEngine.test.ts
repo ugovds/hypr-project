@@ -185,4 +185,15 @@ describe('modeEngine', () => {
     expect(result.displays[0].mirrorOf).toBeNull()
     expect(result.displays[0].disabled).toBe(false)
   })
+
+  it('validateAndNormalizeLayout separates overlapping active non-mirrored displays', () => {
+    const res = validateAndNormalizeLayout([
+      makeEdp({ x: 0, y: 0, width: 1920, height: 1080, scale: 1 }),
+      makeHdmi({ x: 1500, y: 0, width: 3440, height: 1440, scale: 1 })
+    ])
+    expect(res.adjusted).toBe(true)
+    const edp = res.displays.find((d) => d.name === 'eDP-1')!
+    const hdmi = res.displays.find((d) => d.name === 'HDMI-A-1')!
+    expect(hdmi.x).toBeGreaterThanOrEqual(edp.x + edp.width)
+  })
 })

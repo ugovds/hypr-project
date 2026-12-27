@@ -111,8 +111,8 @@ export class HyprlandClient {
     return parseHyprctlMonitorsJson(raw)
   }
 
-  private async evalMonitorRule(display: DisplayConfig): Promise<void> {
-    const lua = formatMonitorRuleLua(display, { useConnectorName: true })
+  private async evalMonitorRule(display: DisplayConfig, positionOverride?: string): Promise<void> {
+    const lua = formatMonitorRuleLua(display, { useConnectorName: true, positionOverride })
     const output = await this.runner('hyprctl', ['eval', lua])
     if (typeof output === 'string' && /^\s*(err\b|error|lua error|failed|couldn't)/i.test(output)) {
       throw new Error(output.trim())
@@ -163,15 +163,41 @@ end`
   async applyDisplays(displays: DisplayConfig[], previousSnapshot?: DisplayConfig[]): Promise<void> {
     const { enableFirst, disableLast } = orderApplyOperations(displays)
     try {
-      for (const d of enableFirst) {
-        await this.evalMonitorRule(d)
-      }
+      const nonMirrored = enableFirst.filter((d) => !d.mirrorOf)
+      const shouldStage = disableLast.length > 0 || nonMirrored.length > 1
+
       if (disableLast.length > 0 && enableFirst.length > 0) {
+        // 1. Enable outputs at non-overlapping "auto" position before disabling outgoing outputs
+        for (const d of enableFirst) {
+          await this.evalMonitorRule(d, 'auto')
+        }
+        // 2. Keep active workspace visible on the enabled display
         await this.moveActiveWorkspaceToOutput(enableFirst[0].name)
+        // 3. Disable outgoing outputs
+        for (const d of disableLast) {
+          await this.evalMonitorRule(d)
+        }
+        // 4. Commit final exact positions for non-mirrored outputs now that disabled ones are off
+        for (const d of nonMirrored) {
+          await this.evalMonitorRule(d)
+        }
+      } else if (shouldStage) {
+        // Stage non-mirrored active displays away from overlapping previous rects before final placement
+        const orderedNonMirrored = [...nonMirrored].sort((a, b) => a.x - b.x)
+        let stageX = 20000
+        for (const d of orderedNonMirrored) {
+          await this.evalMonitorRule(d, `${stageX}x0`)
+          stageX += Math.max(1000, Math.round(d.width / (d.scale || 1))) + 1000
+        }
+        for (const d of enableFirst) {
+          await this.evalMonitorRule(d)
+        }
+      } else {
+        for (const d of enableFirst) {
+          await this.evalMonitorRule(d)
+        }
       }
-      for (const d of disableLast) {
-        await this.evalMonitorRule(d)
-      }
+
       if (enableFirst.length > 0) {
         await this.syncWallpaperToOutputs(enableFirst)
       }

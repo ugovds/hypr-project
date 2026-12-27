@@ -115,6 +115,26 @@ export function validateAndNormalizeLayout(input: DisplayConfig[]): {
     }
   }
 
+  // Separate overlapping active non-mirrored displays so Hyprland never warns about overlap
+  const nonMirroredActive = displays
+    .filter((d) => !d.disabled && !d.mirrorOf)
+    .sort((a, b) => a.x - b.x || a.y - b.y)
+
+  for (let i = 0; i < nonMirroredActive.length; i += 1) {
+    const a = nonMirroredActive[i]
+    const sizeA = logicalSize(a)
+    for (let j = i + 1; j < nonMirroredActive.length; j += 1) {
+      const b = nonMirroredActive[j]
+      const sizeB = logicalSize(b)
+      const overlapsX = a.x < b.x + sizeB.w && b.x < a.x + sizeA.w
+      const overlapsY = a.y < b.y + sizeB.h && b.y < a.y + sizeA.h
+      if (overlapsX && overlapsY) {
+        b.x = a.x + sizeA.w
+        adjusted = true
+      }
+    }
+  }
+
   return {
     displays,
     adjusted,

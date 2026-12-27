@@ -96,18 +96,27 @@ describe('luaWriter', () => {
     expect(rule).toContain('mirror = ""')
   })
 
-  it('formatMonitorRuleLua emits valid hl.monitor({...}) with mode, position, scale, transform, mirror', () => {
-    const rule = formatMonitorRuleLua(
+  it('formatMonitorRuleLua emits valid hl.monitor({...}) with position="auto" when mirrored and explicit position otherwise', () => {
+    const mirroredRule = formatMonitorRuleLua(
       { ...hdmi, refreshRate: 119.88, transform: 1, scale: 1.25, mirrorOf: 'eDP-1' },
       { useConnectorName: true }
     )
-    expect(rule).toContain('hl.monitor({')
-    expect(rule).toContain('output = "HDMI-A-1"')
-    expect(rule).toContain('mode = "3440x1440@119.88"')
-    expect(rule).toContain('position = "1920x0"')
-    expect(rule).toContain('scale = 1.25')
-    expect(rule).toContain('transform = 1')
-    expect(rule).toContain('mirror = "eDP-1"')
+    expect(mirroredRule).toContain('hl.monitor({')
+    expect(mirroredRule).toContain('output = "HDMI-A-1"')
+    expect(mirroredRule).toContain('mode = "3440x1440@119.88"')
+    expect(mirroredRule).toContain('position = "auto"')
+    expect(mirroredRule).toContain('scale = 1.25')
+    expect(mirroredRule).toContain('transform = 1')
+    expect(mirroredRule).toContain('mirror = "eDP-1"')
+
+    const extendedRule = formatMonitorRuleLua(hdmi, { useConnectorName: true })
+    expect(extendedRule).toContain('position = "1920x0"')
+
+    const stagedRule = formatMonitorRuleLua(hdmi, {
+      useConnectorName: true,
+      positionOverride: '10000x0'
+    })
+    expect(stagedRule).toContain('position = "10000x0"')
   })
 
   it('serializeMonitorsLua always appends fallback rule output = "" with mode = "preferred"', () => {

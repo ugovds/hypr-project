@@ -67,10 +67,13 @@ describe('HyprlandClient', () => {
     displays[1].x = 0
 
     await client.applyDisplays(displays)
-    const evalCalls = calls.filter((c) => c[0] === 'eval')
-    expect(evalCalls[0][1]).toContain('output = "HDMI-A-1"')
-    expect(evalCalls.at(-1)![1]).toContain('output = "eDP-1"')
-    expect(evalCalls.at(-1)![1]).toContain('disabled = true')
+    const evalArgs = calls.filter((c) => c[0] === 'eval').map((c) => c[1])
+    const enableIdx = evalArgs.findIndex((s) => s.includes('output = "HDMI-A-1"') && s.includes('position = "auto"'))
+    const disableIdx = evalArgs.findIndex((s) => s.includes('output = "eDP-1"') && s.includes('disabled = true'))
+    const finalIdx = evalArgs.findIndex((s) => s.includes('output = "HDMI-A-1"') && s.includes('position = "0x0"'))
+    expect(enableIdx).toBeGreaterThanOrEqual(0)
+    expect(disableIdx).toBeGreaterThan(enableIdx)
+    expect(finalIdx).toBeGreaterThan(disableIdx)
   })
 
   it('applyDisplays rolls back previous state when second hyprctl eval throws', async () => {
@@ -134,5 +137,34 @@ describe('HyprlandClient', () => {
     expect(enableIdx).toBeGreaterThanOrEqual(0)
     expect(moveIdx).toBeGreaterThan(enableIdx)
     expect(disableIdx).toBeGreaterThan(moveIdx)
+    expect(evalArgs[enableIdx]).toContain('position = "auto"')
+    const finalPosIdx = evalArgs.findIndex(
+      (s, i) => i > disableIdx && s.includes('output = "HDMI-A-1"') && s.includes('position = "0x0"')
+    )
+    expect(finalPosIdx).toBeGreaterThan(disableIdx)
+  })
+
+  it('applyDisplays stages active non-mirrored monitors before final coordinates when swapping positions', async () => {
+    const calls: string[][] = []
+    const runner = vi.fn(async (_cmd: string, args: string[]) => {
+      calls.push(args)
+      return 'ok'
+    })
+    const client = new HyprlandClient(runner)
+    const prev = parseHyprctlMonitorsJson(sampleJson)
+    const swapped: DisplayConfig[] = [
+      { ...prev[0], x: 3440, y: 180 },
+      { ...prev[1], x: 0, y: 0 }
+    ]
+
+    await client.applyDisplays(swapped, prev)
+    const monitorEvals = calls.filter((c) => c[0] === 'eval' && c[1].includes('hl.monitor')).map((c) => c[1])
+    // Must stage first (no intermediate overlap at 0x0) before placing HDMI-A-1 at 0x0
+    expect(monitorEvals.length).toBeGreaterThanOrEqual(4)
+    expect(monitorEvals[0]).toContain('position = "')
+    expect(monitorEvals[0]).not.toContain('position = "0x0"')
+    const finalTwo = monitorEvals.slice(-2)
+    expect(finalTwo.some((s) => s.includes('output = "HDMI-A-1"') && s.includes('position = "0x0"'))).toBe(true)
+    expect(finalTwo.some((s) => s.includes('output = "eDP-1"') && s.includes('position = "3440x180"'))).toBe(true)
   })
 })
