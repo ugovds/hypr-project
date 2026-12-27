@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #101115;
+  color: #eceef2;
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-viewport {
+  background: radial-gradient(ellipse 68% 55% at 50% 44%, #2d3038 0%, #1b1d23 50%, #101115 100%);
+}
+
+.studio-floor {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(16, 17, 21, 0) 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.app-scroller {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.app-scroller::-webkit-scrollbar {
+  width: 6px;
+}
+.app-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+.app-scroller::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+
+.chrome-pill {
+  background: rgba(18, 19, 24, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.settings-sheet {
+  background: linear-gradient(180deg, rgba(19, 20, 26, 0.94) 0%, rgba(14, 15, 19, 0.98) 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.5);
+}
+
+.bezel-shell {
+  background: linear-gradient(155deg, #1f2127 0%, #0d0e11 55%, #17191e 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 28px 60px -16px rgba(0, 0, 0, 0.8),
+    0 10px 22px -8px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition:
+    border-color 0.24s ease,
+    box-shadow 0.28s ease,
+    transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bezel-shell.is-selected {
+  border-color: rgba(255, 255, 255, 0.58);
+  box-shadow:
+    0 34px 72px -14px rgba(0, 0, 0, 0.88),
+    0 0 0 1px rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.bezel-shell.is-hovered:not(.is-selected) {
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.powered-off-glass {
+  background:
+    linear-gradient(128deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.01) 30%, transparent 48%),
+    linear-gradient(180deg, #131418 0%, #090a0d 100%);
+}
+
+.neutral-wave-fallback {
+  background:
+    radial-gradient(ellipse 90% 70% at 30% 65%, rgba(220, 224, 232, 0.18) 0%, transparent 55%),
+    radial-gradient(ellipse 75% 65% at 75% 35%, rgba(160, 166, 178, 0.12) 0%, transparent 55%),
+    linear-gradient(145deg, #14151a 0%, #090a0d 60%, #1b1d23 100%);
+}
+
+@keyframes syncWave {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.9;
+  }
+  65% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.sync-runner {
+  animation: syncWave 2.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
