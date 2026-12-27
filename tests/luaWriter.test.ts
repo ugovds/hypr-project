@@ -176,4 +176,17 @@ describe('luaWriter', () => {
       formatMonitorRuleLua({ ...hdmi, width: -10 })
     ).toThrow(/invalide/i)
   })
+
+  it('serializeMonitorsLua disables hardware cursors when an active display is mirrored', () => {
+    const lua = serializeMonitorsLua([edp, { ...hdmi, mirrorOf: 'eDP-1' }])
+    expect(lua).toContain('hl.config({ cursor = { no_hardware_cursors = 1 } })')
+  })
+
+  it('serializeMonitorsLua omits cursor config when no active display is mirrored', () => {
+    const extendedLua = serializeMonitorsLua([edp, hdmi])
+    expect(extendedLua).not.toContain('no_hardware_cursors')
+
+    const disabledMirrorLua = serializeMonitorsLua([edp, { ...hdmi, disabled: true, mirrorOf: 'eDP-1' }])
+    expect(disabledMirrorLua).not.toContain('no_hardware_cursors')
+  })
 })

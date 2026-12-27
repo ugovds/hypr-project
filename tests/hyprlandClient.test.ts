@@ -167,4 +167,163 @@ describe('HyprlandClient', () => {
     expect(finalTwo.some((s) => s.includes('output = "HDMI-A-1"') && s.includes('position = "0x0"'))).toBe(true)
     expect(finalTwo.some((s) => s.includes('output = "eDP-1"') && s.includes('position = "3440x180"'))).toBe(true)
   })
+
+  it('captures swww wallpaper before disabling eDP-1 and repaints HDMI-A-1 after polling', async () => {
+    const calls: Array<[string, string[]]> = []
+    let edpDisabled = false
+    let postDisablePoll = 0
+    const sleep = vi.fn(async () => {})
+
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('output = "eDP-1"') && args[1].includes('disabled = true')) {
+        edpDisabled = true
+      }
+      if (cmd === 'swww' && args[0] === 'query') {
+        if (!edpDisabled) {
+          return ': eDP-1: 1920x1080, scale: 1, currently displaying: image: /wall/wave.jpg\n'
+        }
+        postDisablePoll += 1
+        if (postDisablePoll === 1) return ''
+        return ': HDMI-A-1: 3440x1440, scale: 1, currently displaying: color: 000000\n'
+      }
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 0, set: true })
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, { sleep, fileExists: async () => false })
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    displays[0].disabled = true
+    displays[1].x = 0
+
+    await client.applyDisplays(displays)
+
+    const preQueryIdx = calls.findIndex(([cmd, args]) => cmd === 'swww' && args[0] === 'query')
+    const disableIdx = calls.findIndex(
+      ([cmd, args]) => cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('output = "eDP-1"') && args[1].includes('disabled = true')
+    )
+    const imgIdx = calls.findIndex(([cmd, args]) => cmd === 'swww' && args[0] === 'img')
+
+    expect(preQueryIdx).toBeGreaterThanOrEqual(0)
+    expect(preQueryIdx).toBeLessThan(disableIdx)
+    expect(imgIdx).toBeGreaterThan(disableIdx)
+    expect(calls[imgIdx]).toEqual(['swww', ['img', '-o', 'HDMI-A-1', '/wall/wave.jpg', '--transition-type', 'none']])
+    expect(sleep).toHaveBeenCalled()
+  })
+
+  it('uses fallback wallpaper path when swww query has no image and skips mirrored outputs', async () => {
+    const calls: Array<[string, string[]]> = []
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'swww' && args[0] === 'query') {
+        return ': eDP-1: 1920x1080, scale: 1, currently displaying: color: 000000\n'
+      }
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 0, set: true })
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, {
+      sleep: async () => {},
+      fallbackWallpaperPath: '/home/user/.config/hypr/wallpaper_effects/.wallpaper_current',
+      fileExists: async (p) => p === '/home/user/.config/hypr/wallpaper_effects/.wallpaper_current'
+    })
+
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    displays[1].mirrorOf = 'eDP-1'
+
+    await client.applyDisplays(displays)
+
+    const imgCalls = calls.filter(([cmd, args]) => cmd === 'swww' && args[0] === 'img')
+    expect(imgCalls).toEqual([
+      ['swww', ['img', '-o', 'eDP-1', '/home/user/.config/hypr/wallpaper_effects/.wallpaper_current', '--transition-type', 'none']]
+    ])
+  })
+
+  it('disables hardware cursors while mirrored and keeps them disabled', async () => {
+    const calls: Array<[string, string[]]> = []
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 0, set: true })
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, { sleep: async () => {}, fileExists: async () => false })
+    const mirrored = parseHyprctlMonitorsJson(sampleJson)
+    mirrored[1].mirrorOf = 'eDP-1'
+
+    await client.applyDisplays(mirrored)
+
+    const cursorEvals = calls
+      .filter(([cmd, args]) => cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('no_hardware_cursors'))
+      .map(([, args]) => args[1])
+
+    expect(cursorEvals).toEqual(['hl.config({ cursor = { no_hardware_cursors = 1 } })'])
+  })
+
+  it('flushes hardware cursors and restores baseline when leaving mirror mode', async () => {
+    let currentOption = 0
+    const calls: Array<[string, string[]]> = []
+    const sleep = vi.fn(async () => {})
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: currentOption, set: true })
+      }
+      if (cmd === 'hyprctl' && args[0] === 'eval') {
+        const match = /no_hardware_cursors\s*=\s*(\d)/.exec(args[1])
+        if (match) currentOption = Number(match[1])
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, { sleep, fileExists: async () => false })
+    const base = parseHyprctlMonitorsJson(sampleJson)
+    const mirrored = base.map((d, i) => (i === 1 ? { ...d, mirrorOf: 'eDP-1' } : d))
+    const externalOnly = base.map((d, i) => (i === 0 ? { ...d, disabled: true } : { ...d, x: 0 }))
+
+    await client.applyDisplays(mirrored, base)
+    expect(currentOption).toBe(1)
+
+    calls.length = 0
+    await client.applyDisplays(externalOnly, mirrored)
+
+    const cursorEvals = calls
+      .filter(([cmd, args]) => cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('no_hardware_cursors'))
+      .map(([, args]) => args[1])
+
+    expect(cursorEvals).toEqual([
+      'hl.config({ cursor = { no_hardware_cursors = 1 } })',
+      'hl.config({ cursor = { no_hardware_cursors = 0 } })'
+    ])
+    expect(currentOption).toBe(0)
+  })
+
+  it('never forces hardware cursors back to 0 when user baseline is 1', async () => {
+    const calls: Array<[string, string[]]> = []
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 1, set: true })
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, { sleep: async () => {}, fileExists: async () => false })
+    const base = parseHyprctlMonitorsJson(sampleJson)
+    const externalOnly = base.map((d, i) => (i === 0 ? { ...d, disabled: true } : { ...d, x: 0 }))
+
+    await client.applyDisplays(externalOnly, base)
+
+    const cursorEvals = calls
+      .filter(([cmd, args]) => cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('no_hardware_cursors'))
+      .map(([, args]) => args[1])
+
+    expect(cursorEvals).toEqual(['hl.config({ cursor = { no_hardware_cursors = 1 } })'])
+  })
 })
