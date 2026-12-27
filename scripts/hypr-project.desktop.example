@@ -1,0 +1,20 @@
+# Copier vers ~/.local/share/applications/hypr-project.desktop si souhaité.
+# Adapte les chemins absolus si le dépôt est déplacé.
+#
+# Règle & raccourci optionnels pour ~/.config/hypr/hyprland.lua (NON injectés automatiquement) :
+#   hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd("/home/ugovds/Documents/Projection/scripts/launch-wayland.sh"), { description = "HyprProject — Gestion des écrans" })
+#   hl.window_rule({
+#       match = { title = "^(HyprProject)$" },
+#       float = true,
+#       center = true,
+#       size = "1120 740",
+#   })
+
+[Desktop Entry]
+Name=HyprProject
+Comment=Gestionnaire de projection et multi-écrans pour Hyprland
+Exec=/home/ugovds/Documents/Projection/scripts/launch-wayland.sh
+Type=Application
+Categories=Settings;System;HardwareSettings;
+Terminal=false
+StartupNotify=true
