@@ -57,14 +57,14 @@ export function formatMonitorRuleLua(
 
   if (display.disabled) {
     fields.push('    disabled = true,')
+    fields.push('    mirror = "",')
   } else {
+    fields.push('    disabled = false,')
     fields.push(`    mode = "${display.width}x${display.height}@${formatHz(display.refreshRate)}",`)
     fields.push(`    position = "${Math.round(display.x)}x${Math.round(display.y)}",`)
     fields.push(`    scale = ${display.scale},`)
     fields.push(`    transform = ${display.transform},`)
-    if (display.mirrorOf) {
-      fields.push(`    mirror = "${escapeLuaString(display.mirrorOf)}",`)
-    }
+    fields.push(`    mirror = "${display.mirrorOf ? escapeLuaString(display.mirrorOf) : ''}",`)
   }
 
   return `hl.monitor({\n${fields.join('\n')}\n})`

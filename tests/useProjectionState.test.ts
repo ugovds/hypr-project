@@ -166,4 +166,20 @@ describe('useProjectionState', () => {
     expect(hdmi.x).toBe(0)
     expect(edp.x).toBeGreaterThan(0)
   })
+
+  it('swapExtendOrder followed by setScale in same act preserves swapped X order', async () => {
+    const { api } = createFakeApi()
+    const { result } = renderHook(() => useProjectionState(api))
+    await waitFor(() => expect(result.current.draft).toHaveLength(2))
+
+    act(() => {
+      result.current.swapExtendOrder()
+      result.current.setScale('HDMI-A-1', 1.25)
+    })
+    const hdmi = result.current.draft.find((d) => d.name === 'HDMI-A-1')!
+    const edp = result.current.draft.find((d) => d.name === 'eDP-1')!
+    expect(hdmi.x).toBe(0)
+    expect(hdmi.scale).toBe(1.25)
+    expect(edp.x).toBeGreaterThan(0)
+  })
 })

@@ -67,12 +67,10 @@ describe('HyprlandClient', () => {
     displays[1].x = 0
 
     await client.applyDisplays(displays)
-    expect(calls).toHaveLength(2)
-    expect(calls[0][0]).toBe('eval')
-    expect(calls[0][1]).toContain('output = "HDMI-A-1"')
-    expect(calls[1][0]).toBe('eval')
-    expect(calls[1][1]).toContain('output = "eDP-1"')
-    expect(calls[1][1]).toContain('disabled = true')
+    const evalCalls = calls.filter((c) => c[0] === 'eval')
+    expect(evalCalls[0][1]).toContain('output = "HDMI-A-1"')
+    expect(evalCalls.at(-1)![1]).toContain('output = "eDP-1"')
+    expect(evalCalls.at(-1)![1]).toContain('disabled = true')
   })
 
   it('applyDisplays rolls back previous state when second hyprctl eval throws', async () => {
@@ -81,10 +79,12 @@ describe('HyprlandClient', () => {
     const executed: string[] = []
     const runner = vi.fn(async (_cmd: string, args: string[]) => {
       if (args[0] === 'monitors') return sampleJson
-      evalCount += 1
-      executed.push(args[1])
-      if (evalCount === 2) {
-        throw new Error('hyprctl eval failed')
+      if (args[0] === 'eval' && args[1].includes('hl.monitor')) {
+        evalCount += 1
+        executed.push(args[1])
+        if (evalCount === 2) {
+          throw new Error('hyprctl eval failed')
+        }
       }
       return 'ok'
     })
@@ -102,5 +102,37 @@ describe('HyprlandClient', () => {
     const client = new HyprlandClient(runner)
     const displays = parseHyprctlMonitorsJson(sampleJson)
     await expect(client.applyDisplays([displays[0]])).rejects.toThrow(/Couldn't/i)
+  })
+
+  it('parseHyprctlMonitorsJson resolves numeric mirrorOf IDs to monitor names', () => {
+    const mirroredJson = JSON.stringify([
+      { id: 0, name: 'eDP-1', width: 1920, height: 1080, refreshRate: 60, mirrorOf: 'none' },
+      { id: 1, name: 'HDMI-A-1', width: 3440, height: 1440, refreshRate: 60, mirrorOf: '0' }
+    ])
+    const parsed = parseHyprctlMonitorsJson(mirroredJson)
+    expect(parsed[0].mirrorOf).toBeNull()
+    expect(parsed[1].mirrorOf).toBe('eDP-1')
+  })
+
+  it('applyDisplays moves and focuses active workspace onto enabled output before disabling another output', async () => {
+    const calls: string[][] = []
+    const runner = vi.fn(async (_cmd: string, args: string[]) => {
+      calls.push(args)
+      return 'ok'
+    })
+    const client = new HyprlandClient(runner)
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    displays[0].disabled = true
+    displays[1].x = 0
+
+    await client.applyDisplays(displays)
+    const evalArgs = calls.filter((c) => c[0] === 'eval').map((c) => c[1])
+    const enableIdx = evalArgs.findIndex((s) => s.includes('output = "HDMI-A-1"'))
+    const moveIdx = evalArgs.findIndex((s) => s.includes('hl.dsp.workspace.move') && s.includes('HDMI-A-1'))
+    const disableIdx = evalArgs.findIndex((s) => s.includes('output = "eDP-1"') && s.includes('disabled = true'))
+
+    expect(enableIdx).toBeGreaterThanOrEqual(0)
+    expect(moveIdx).toBeGreaterThan(enableIdx)
+    expect(disableIdx).toBeGreaterThan(moveIdx)
   })
 })

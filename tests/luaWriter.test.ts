@@ -76,17 +76,24 @@ describe('luaWriter', () => {
     expect(selectMonitorOutputKey({ name: 'HDMI-A-2', description: '' })).toBe('HDMI-A-2')
   })
 
-  it('formatMonitorRuleLua omits mirror when disabled is true and omits vrr/bitdepth/hdr', () => {
+  it('formatMonitorRuleLua clears mirror explicitly when disabled is true and omits vrr/bitdepth/hdr', () => {
     const rule = formatMonitorRuleLua({
       ...hdmi,
       disabled: true,
       mirrorOf: 'eDP-1'
     })
     expect(rule).toContain('disabled = true')
-    expect(rule).not.toContain('mirror =')
+    expect(rule).toContain('mirror = ""')
+    expect(rule).not.toContain('mirror = "eDP-1"')
     expect(rule).not.toContain('vrr')
     expect(rule).not.toContain('bitdepth')
     expect(rule).not.toContain('hdr')
+  })
+
+  it('formatMonitorRuleLua emits explicit disabled = false and mirror = "" on active non-mirrored displays', () => {
+    const rule = formatMonitorRuleLua(hdmi, { useConnectorName: true })
+    expect(rule).toContain('disabled = false')
+    expect(rule).toContain('mirror = ""')
   })
 
   it('formatMonitorRuleLua emits valid hl.monitor({...}) with mode, position, scale, transform, mirror', () => {

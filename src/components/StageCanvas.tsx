@@ -17,6 +17,11 @@ interface StageCanvasProps {
   onMoveDisplay: (name: string, targetX: number, targetY: number) => void
 }
 
+function getChassisWidth(display: DisplayConfig): number {
+  if (isInternalOutput(display.name)) return 248
+  return display.width / Math.max(1, display.height) >= 2.0 ? 404 : 298
+}
+
 function getHeroTarget(
   display: DisplayConfig,
   index: number,
@@ -45,11 +50,19 @@ function getHeroTarget(
   }
 
   if (count === 2) {
+    const gap = mode === 'mirror' ? 76 : 44
+    const s = mode === 'mirror' ? 0.94 : 1
+    const w0 = getChassisWidth(ordered[0]) * s
+    const w1 = getChassisWidth(ordered[1]) * s
+    const totalW = w0 + gap + w1
+    const leftEdge = -totalW / 2
+    const center0 = leftEdge + w0 / 2
+    const center1 = leftEdge + w0 + gap + w1 / 2
     const isLeft = index === 0
     return {
-      x: isLeft ? (mode === 'mirror' ? -206 : -214) : mode === 'mirror' ? 162 : 156,
-      y: isLeft ? 10 : -6,
-      scale: mode === 'mirror' ? 0.94 : 1,
+      x: isLeft ? Math.round(center0) : Math.round(center1),
+      y: isInternal ? 10 : -6,
+      scale: s,
       opacity: display.disabled ? 0.44 : 1
     }
   }
@@ -62,17 +75,25 @@ function getHeroTarget(
 
 function getPinnedTarget(
   index: number,
-  count: number,
+  ordered: DisplayConfig[],
   display: DisplayConfig
 ): { x: number; y: number; scale: number; opacity: number } {
+  const count = ordered.length
   if (count === 1) {
     return { x: 0, y: -190, scale: 0.7, opacity: display.disabled ? 0.45 : 1 }
   }
   if (count === 2) {
-    const x = index === 0 ? -175 : 126
+    const gap = 36
+    const s0 = ordered[0].disabled ? 0.56 : 0.64
+    const s1 = ordered[1].disabled ? 0.56 : 0.64
+    const w0 = getChassisWidth(ordered[0]) * s0
+    const w1 = getChassisWidth(ordered[1]) * s1
+    const totalW = w0 + gap + w1
+    const leftEdge = -totalW / 2
+    const center = index === 0 ? leftEdge + w0 / 2 : leftEdge + w0 + gap + w1 / 2
     return {
-      x,
-      y: index === 0 ? -188 : -194,
+      x: Math.round(center),
+      y: isInternalOutput(display.name) ? -188 : -194,
       scale: display.disabled ? 0.56 : 0.64,
       opacity: display.disabled ? 0.45 : 1
     }
@@ -202,7 +223,7 @@ export function StageCanvas({
 
       {ordered.map((display, idx) => {
         const hero = getHeroTarget(display, idx, ordered, mode)
-        const pinned = getPinnedTarget(idx, ordered.length, display)
+        const pinned = getPinnedTarget(idx, ordered, display)
         const isExtendSpan = mode === 'extend' && ordered.length === 2
         const wallpaperSpanStyle = isExtendSpan
           ? isInternalOutput(display.name)

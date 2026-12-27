@@ -3,7 +3,7 @@ import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DisplayConfig, MonitorTransform } from '../../src/types/display'
-import { formatMonitorRuleLua } from './luaWriter'
+import { escapeLuaString, formatMonitorRuleLua } from './luaWriter'
 import { orderApplyOperations } from './modeEngine'
 
 const execFileAsync = promisify(execFile)
@@ -11,6 +11,7 @@ const execFileAsync = promisify(execFile)
 export type CommandRunner = (cmd: string, args: string[]) => Promise<string>
 
 interface RawHyprMonitor {
+  id?: number
   name?: string
   description?: string
   make?: string
@@ -44,9 +45,26 @@ export function parseHyprctlMonitorsJson(rawJson: string): DisplayConfig[] {
   const parsed = JSON.parse(rawJson) as unknown
   if (!Array.isArray(parsed)) return []
 
-  return (parsed as RawHyprMonitor[])
-    .filter((m): m is RawHyprMonitor & { name: string } => typeof m?.name === 'string' && m.name.length > 0)
-    .map((m) => ({
+  const valid = (parsed as RawHyprMonitor[]).filter(
+    (m): m is RawHyprMonitor & { name: string } => typeof m?.name === 'string' && m.name.length > 0
+  )
+
+  // Hyprland 0.57 returns numeric monitor IDs (e.g. "0") in mirrorOf
+  const idToName = new Map<string, string>()
+  for (const m of valid) {
+    if (typeof m.id === 'number' && Number.isFinite(m.id)) {
+      idToName.set(String(m.id), m.name)
+    }
+  }
+
+  return valid.map((m) => {
+    const rawMirror =
+      typeof m.mirrorOf === 'string' && m.mirrorOf.length > 0 && m.mirrorOf !== 'none'
+        ? m.mirrorOf
+        : null
+    const resolvedMirror = rawMirror ? (idToName.get(rawMirror) ?? rawMirror) : null
+
+    return {
       name: m.name,
       description: typeof m.description === 'string' ? m.description : '',
       make: typeof m.make === 'string' ? m.make : '',
@@ -60,12 +78,13 @@ export function parseHyprctlMonitorsJson(rawJson: string): DisplayConfig[] {
       scale: typeof m.scale === 'number' && m.scale > 0 ? m.scale : 1,
       transform: normalizeTransform(m.transform),
       disabled: Boolean(m.disabled),
-      mirrorOf: typeof m.mirrorOf === 'string' && m.mirrorOf.length > 0 && m.mirrorOf !== 'none' ? m.mirrorOf : null,
+      mirrorOf: resolvedMirror,
       availableModes: Array.isArray(m.availableModes)
         ? m.availableModes.filter((x): x is string => typeof x === 'string')
         : [],
       focused: Boolean(m.focused)
-    }))
+    }
+  })
 }
 
 const defaultRunner: CommandRunner = async (cmd: string, args: string[]) => {
@@ -100,14 +119,61 @@ export class HyprlandClient {
     }
   }
 
+  private async moveActiveWorkspaceToOutput(targetName: string): Promise<void> {
+    const escaped = escapeLuaString(targetName)
+    const lua = `local w = hl.get_active_workspace()
+if w then
+  hl.dispatch(hl.dsp.workspace.move({ workspace = w.id, monitor = "${escaped}" }))
+  hl.dispatch(hl.dsp.focus({ workspace = w.id }))
+end`
+    try {
+      await this.runner('hyprctl', ['eval', lua])
+    } catch {
+      // Best-effort workspace migration
+    }
+  }
+
+  private async syncWallpaperToOutputs(outputs: DisplayConfig[]): Promise<void> {
+    try {
+      const stdout = await this.runner('swww', ['query'])
+      if (typeof stdout !== 'string' || !stdout.includes('image:')) return
+      let wallPath: string | null = null
+      const painted = new Set<string>()
+      for (const line of stdout.split(/\r?\n/)) {
+        const outMatch = /^:\s*([^:]+):/.exec(line.trim())
+        if (outMatch && outMatch[1]) {
+          painted.add(outMatch[1].trim())
+        }
+        const imgMatch = /image:\s*(.+?)\s*$/i.exec(line)
+        if (imgMatch && imgMatch[1] && !wallPath) {
+          wallPath = imgMatch[1].trim()
+        }
+      }
+      if (!wallPath) return
+      for (const d of outputs) {
+        if (!d.disabled && !painted.has(d.name)) {
+          await this.runner('swww', ['img', '-o', d.name, wallPath, '--transition-type', 'none'])
+        }
+      }
+    } catch {
+      // Best-effort wallpaper paint for newly enabled outputs
+    }
+  }
+
   async applyDisplays(displays: DisplayConfig[], previousSnapshot?: DisplayConfig[]): Promise<void> {
     const { enableFirst, disableLast } = orderApplyOperations(displays)
     try {
       for (const d of enableFirst) {
         await this.evalMonitorRule(d)
       }
+      if (disableLast.length > 0 && enableFirst.length > 0) {
+        await this.moveActiveWorkspaceToOutput(enableFirst[0].name)
+      }
       for (const d of disableLast) {
         await this.evalMonitorRule(d)
+      }
+      if (enableFirst.length > 0) {
+        await this.syncWallpaperToOutputs(enableFirst)
       }
     } catch (error) {
       if (previousSnapshot && previousSnapshot.length > 0) {

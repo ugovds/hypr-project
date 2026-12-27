@@ -305,41 +305,43 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
 
   const swapExtendOrder = useCallback(() => {
     setActiveProfileId(null)
-    setDraft((prev) => {
-      const active = prev.filter((d) => !d.disabled).sort((a, b) => a.x - b.x)
-      if (active.length < 2) return prev
-      const reversed = [...active].reverse()
-      const maxH = Math.max(
-        ...reversed.map((d) => {
-          const swapped = d.transform === 1 || d.transform === 3
-          return Math.round((swapped ? d.width : d.height) / (d.scale || 1))
-        })
-      )
-      const positions = new Map<string, { x: number; y: number }>()
-      let cursorX = 0
-      for (const d of reversed) {
+    const prev = draftRef.current
+    const active = prev.filter((d) => !d.disabled).sort((a, b) => a.x - b.x)
+    if (active.length < 2) return
+    const reversed = [...active].reverse()
+    const maxH = Math.max(
+      ...reversed.map((d) => {
         const swapped = d.transform === 1 || d.transform === 3
-        const w = Math.round((swapped ? d.height : d.width) / (d.scale || 1))
-        const h = Math.round((swapped ? d.width : d.height) / (d.scale || 1))
-        positions.set(d.name, { x: cursorX, y: Math.max(0, Math.round((maxH - h) / 2)) })
-        cursorX += w
-      }
-      return prev.map((d) => {
-        const pos = positions.get(d.name)
-        return pos ? { ...d, x: pos.x, y: pos.y } : d
+        return Math.round((swapped ? d.width : d.height) / (d.scale || 1))
       })
+    )
+    const positions = new Map<string, { x: number; y: number }>()
+    let cursorX = 0
+    for (const d of reversed) {
+      const swapped = d.transform === 1 || d.transform === 3
+      const w = Math.round((swapped ? d.height : d.width) / (d.scale || 1))
+      const h = Math.round((swapped ? d.width : d.height) / (d.scale || 1))
+      positions.set(d.name, { x: cursorX, y: Math.max(0, Math.round((maxH - h) / 2)) })
+      cursorX += w
+    }
+    const next = prev.map((d) => {
+      const pos = positions.get(d.name)
+      return pos ? { ...d, x: pos.x, y: pos.y } : d
     })
+    draftRef.current = next
+    setDraft(next)
   }, [])
 
   const moveDisplayPosition = useCallback((name: string, targetX: number, targetY: number) => {
     setActiveProfileId(null)
-    setDraft((prev) => {
-      const moving = prev.find((d) => d.name === name)
-      if (!moving || moving.disabled) return prev
-      const others = prev.filter((d) => d.name !== name)
-      const snapped = computeSnappedPosition(moving, targetX, targetY, others, 24)
-      return prev.map((d) => (d.name === name ? { ...d, x: snapped.x, y: snapped.y } : d))
-    })
+    const prev = draftRef.current
+    const moving = prev.find((d) => d.name === name)
+    if (!moving || moving.disabled) return
+    const others = prev.filter((d) => d.name !== name)
+    const snapped = computeSnappedPosition(moving, targetX, targetY, others, 24)
+    const next = prev.map((d) => (d.name === name ? { ...d, x: snapped.x, y: snapped.y } : d))
+    draftRef.current = next
+    setDraft(next)
   }, [])
 
   const loadProfile = useCallback(
@@ -392,7 +394,9 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
   )
 
   const resetDraft = useCallback(() => {
-    setDraft(cloneDisplays(displays))
+    const next = cloneDisplays(displays)
+    draftRef.current = next
+    setDraft(next)
     setActiveProfileId(null)
     setHoverPreview(null)
     setNotice(null)
