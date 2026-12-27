@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
-import { HyprlandClient, parseHyprctlMonitorsJson } from '../electron/hyprland/client'
+import { HyprlandClient, parseHyprctlMonitorsJson, parseRunningAgsInstances } from '../electron/hyprland/client'
 import type { DisplayConfig } from '../src/types/display'
 
 const sampleJson = JSON.stringify([
@@ -514,5 +514,189 @@ describe('HyprlandClient', () => {
     expect(sleepAfterOffIdx).toBeGreaterThan(hdmiOffIdx)
     expect(hdmiOnIdx).toBeGreaterThan(sleepAfterOffIdx)
     expect(edpOffIdx).toBeGreaterThan(hdmiOnIdx)
+  })
+
+  it('stages non-mirrored output at position="auto" before mirroring HDMI-A-1 when returning from Externe seul to Miroir', async () => {
+    const monitorEvals: string[] = []
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 0, set: true })
+      }
+      if (cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('hl.monitor')) {
+        monitorEvals.push(args[1])
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, {
+      sleep: async () => {},
+      fileExists: async () => false,
+      spawnDetached: vi.fn()
+    })
+    const base = parseHyprctlMonitorsJson(sampleJson)
+    const externalOnly = base.map((d, i) =>
+      i === 0 ? { ...d, disabled: true, mirrorOf: null } : { ...d, x: 0, y: 0, mirrorOf: null }
+    )
+    const mirrored = base.map((d, i) =>
+      i === 0 ? { ...d, disabled: false, x: 0, y: 0, mirrorOf: null } : { ...d, disabled: false, mirrorOf: 'eDP-1' }
+    )
+
+    await client.applyDisplays(mirrored, externalOnly)
+
+    const edpAutoIdx = monitorEvals.findIndex(
+      (s) => s.includes('output = "eDP-1"') && s.includes('position = "auto"')
+    )
+    const hdmiMirrorIdx = monitorEvals.findIndex(
+      (s) => s.includes('output = "HDMI-A-1"') && s.includes('mirror = "eDP-1"')
+    )
+    const edpFinalIdx = monitorEvals.findIndex(
+      (s, i) => i > hdmiMirrorIdx && s.includes('output = "eDP-1"') && s.includes('position = "0x0"')
+    )
+    expect(edpAutoIdx).toBeGreaterThanOrEqual(0)
+    expect(hdmiMirrorIdx).toBeGreaterThan(edpAutoIdx)
+    expect(edpFinalIdx).toBeGreaterThan(hdmiMirrorIdx)
+  })
+
+  it('parseRunningAgsInstances parses daemon instances and ignores one-shot CLI calls', () => {
+    const psOut = [
+      '  3634 /bin/sh -c ags -b summit -c ~/.config/summit-widget/config.js',
+      '  3637 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b summit -c /home/ugovds/.config/summit-widget/config.js',
+      '  4481 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b violetbar -c /home/ugovds/Documents/Dashboard/electron/bar/config.js',
+      '  5001 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags',
+      '  5002 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b violetbar -r foo()',
+      '  5003 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b summit -q',
+      '  5004 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -t overview',
+      '  5005 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b summit -c /home/ugovds/.config/summit-widget/config.js',
+      '  6000 /usr/bin/kitty'
+    ].join('\n')
+
+    expect(parseRunningAgsInstances(psOut)).toEqual([
+      {
+        pid: 3637,
+        busName: 'summit',
+        configPath: '/home/ugovds/.config/summit-widget/config.js'
+      },
+      {
+        pid: 4481,
+        busName: 'violetbar',
+        configPath: '/home/ugovds/Documents/Dashboard/electron/bar/config.js'
+      },
+      {
+        pid: 5001,
+        busName: null,
+        configPath: null
+      }
+    ])
+  })
+
+  it('restarts running AGS instances after applyDisplays with SIGTERM fallback for lingering PIDs', async () => {
+    const calls: Array<[string, string[]]> = []
+    const spawnDetached = vi.fn()
+    const sleep = vi.fn(async () => {})
+    let psCount = 0
+
+    const psInitial = [
+      '  3637 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b summit -c /home/u/.config/summit-widget/config.js',
+      '  4481 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b violetbar -c /home/u/bar/config.js'
+    ].join('\n')
+    const psAfterQuit =
+      '  4481 /usr/bin/gjs -m /usr/local/share/com.github.Aylur.ags/com.github.Aylur.ags -b violetbar -c /home/u/bar/config.js'
+
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      calls.push([cmd, args])
+      if (cmd === 'ps') {
+        psCount += 1
+        return psCount === 1 ? psInitial : psAfterQuit
+      }
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 1, set: true })
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, {
+      sleep,
+      fileExists: async () => false,
+      spawnDetached
+    })
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    displays[0].disabled = true
+    displays[1].x = 0
+
+    await client.applyDisplays(displays)
+
+    expect(calls).toContainEqual(['ags', ['-b', 'summit', '-q']])
+    expect(calls).toContainEqual(['ags', ['-b', 'violetbar', '-q']])
+    expect(calls).toContainEqual(['kill', ['4481']])
+    expect(calls).not.toContainEqual(['kill', ['3637']])
+    expect(spawnDetached).toHaveBeenCalledWith('ags', [
+      '-b',
+      'summit',
+      '-c',
+      '/home/u/.config/summit-widget/config.js'
+    ])
+    expect(spawnDetached).toHaveBeenCalledWith('ags', ['-b', 'violetbar', '-c', '/home/u/bar/config.js'])
+  })
+
+  it('waits 200ms after enabling a disabled mirror source and retries mirroring if still unattached', async () => {
+    const events: string[] = []
+    let mirrorEvalCount = 0
+    let monitorQueries = 0
+
+    const sleep = vi.fn(async (ms: number) => {
+      events.push(`sleep:${ms}`)
+    })
+    const runner = vi.fn(async (cmd: string, args: string[]) => {
+      if (cmd === 'hyprctl' && args[0] === 'getoption') {
+        return JSON.stringify({ option: 'cursor:no_hardware_cursors', int: 0, set: true })
+      }
+      if (cmd === 'hyprctl' && args[0] === 'monitors') {
+        monitorQueries += 1
+        events.push(`monitors:${monitorQueries}`)
+        // Simulate Hyprland dropping mirrorOf on first check
+        return JSON.stringify([
+          { id: 0, name: 'eDP-1', width: 1920, height: 1080, refreshRate: 60, disabled: false, mirrorOf: 'none' },
+          { id: 1, name: 'HDMI-A-1', width: 1920, height: 1080, refreshRate: 60, disabled: false, mirrorOf: 'none' }
+        ])
+      }
+      if (cmd === 'hyprctl' && args[0] === 'eval' && args[1].includes('hl.monitor')) {
+        if (args[1].includes('output = "eDP-1"') && args[1].includes('position = "auto"')) {
+          events.push('edp:auto')
+        } else if (args[1].includes('output = "HDMI-A-1"') && args[1].includes('mirror = "eDP-1"')) {
+          mirrorEvalCount += 1
+          events.push(`hdmi:mirror:${mirrorEvalCount}`)
+        } else if (args[1].includes('output = "eDP-1"') && args[1].includes('position = "0x0"')) {
+          events.push('edp:0x0')
+        }
+      }
+      return 'ok'
+    })
+
+    const client = new HyprlandClient(runner, {
+      sleep,
+      fileExists: async () => false,
+      spawnDetached: vi.fn()
+    })
+    const base = parseHyprctlMonitorsJson(sampleJson)
+    const externalOnly = base.map((d, i) =>
+      i === 0 ? { ...d, disabled: true, mirrorOf: null } : { ...d, x: 0, y: 0, mirrorOf: null }
+    )
+    const mirrored = base.map((d, i) =>
+      i === 0 ? { ...d, disabled: false, x: 0, y: 0, mirrorOf: null } : { ...d, disabled: false, mirrorOf: 'eDP-1' }
+    )
+
+    await client.applyDisplays(mirrored, externalOnly)
+
+    const edpAutoIdx = events.indexOf('edp:auto')
+    const settleIdx = events.indexOf('sleep:200', edpAutoIdx + 1)
+    const firstMirrorIdx = events.indexOf('hdmi:mirror:1')
+    const retrySleepIdx = events.indexOf('sleep:150', firstMirrorIdx + 1)
+    const secondMirrorIdx = events.indexOf('hdmi:mirror:2')
+
+    expect(edpAutoIdx).toBeGreaterThanOrEqual(0)
+    expect(settleIdx).toBeGreaterThan(edpAutoIdx)
+    expect(firstMirrorIdx).toBeGreaterThan(settleIdx)
+    expect(retrySleepIdx).toBeGreaterThan(firstMirrorIdx)
+    expect(secondMirrorIdx).toBeGreaterThan(retrySleepIdx)
   })
 })

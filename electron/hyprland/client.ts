@@ -21,6 +21,59 @@ export interface HyprlandClientOptions {
   spawnDetached?: (cmd: string, args: string[]) => void
 }
 
+export interface AgsInstance {
+  pid: number
+  busName: string | null
+  configPath: string | null
+}
+
+const AGS_ONESHOT_FLAGS = new Set(['-q', '--quit', '-t', '--toggle-window', '-r', '--run-js'])
+
+export function parseRunningAgsInstances(psOutput: string): AgsInstance[] {
+  if (!psOutput) return []
+  const seen = new Set<string>()
+  const instances: AgsInstance[] = []
+
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(rawLine)
+    if (!match) continue
+    const pid = Number(match[1])
+    const argsStr = match[2].trim()
+    if (!Number.isInteger(pid) || pid <= 0 || !argsStr.includes('com.github.Aylur.ags')) {
+      continue
+    }
+
+    const tokens = argsStr.split(/\s+/)
+    const entryIdx = tokens.findIndex((t) => t.includes('com.github.Aylur.ags'))
+    if (entryIdx === -1) continue
+    const cliTokens = tokens.slice(entryIdx + 1)
+
+    if (cliTokens.some((t) => AGS_ONESHOT_FLAGS.has(t))) {
+      continue
+    }
+
+    let busName: string | null = null
+    let configPath: string | null = null
+    for (let i = 0; i < cliTokens.length; i += 1) {
+      const tok = cliTokens[i]
+      if ((tok === '-b' || tok === '--bus-name') && cliTokens[i + 1]) {
+        busName = cliTokens[i + 1]
+        i += 1
+      } else if ((tok === '-c' || tok === '--config') && cliTokens[i + 1]) {
+        configPath = cliTokens[i + 1]
+        i += 1
+      }
+    }
+
+    const key = `${busName ?? ''}|${configPath ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    instances.push({ pid, busName, configPath })
+  }
+
+  return instances
+}
+
 interface RawHyprMonitor {
   id?: number
   name?: string
@@ -288,6 +341,47 @@ end`
     }
   }
 
+  private async restartShellWidgets(): Promise<void> {
+    try {
+      const psOut = await this.runner('ps', ['-eo', 'pid=,args='])
+      if (typeof psOut !== 'string') return
+      const instances = parseRunningAgsInstances(psOut)
+      if (instances.length === 0) return
+
+      for (const inst of instances) {
+        const quitArgs = inst.busName ? ['-b', inst.busName, '-q'] : ['-q']
+        await this.runner('ags', quitArgs).catch(() => '')
+      }
+      await this.sleep(200)
+
+      const recheckOut = await this.runner('ps', ['-eo', 'pid=,args=']).catch(() => '')
+      const lingeringPids = new Set(parseRunningAgsInstances(recheckOut).map((i) => i.pid))
+      let killedAny = false
+      for (const inst of instances) {
+        if (lingeringPids.has(inst.pid)) {
+          await this.runner('kill', [String(inst.pid)]).catch(() => '')
+          killedAny = true
+        }
+      }
+      if (killedAny) {
+        await this.sleep(150)
+      }
+
+      for (const inst of instances) {
+        const launchArgs: string[] = []
+        if (inst.busName) {
+          launchArgs.push('-b', inst.busName)
+        }
+        if (inst.configPath) {
+          launchArgs.push('-c', inst.configPath)
+        }
+        this.spawnDetached('ags', launchArgs)
+      }
+    } catch {
+      // Best-effort AGS widget restart
+    }
+  }
+
   private async getNoHardwareCursors(): Promise<number | null> {
     try {
       const raw = await this.runner('hyprctl', ['getoption', 'cursor:no_hardware_cursors', '-j'])
@@ -409,7 +503,7 @@ end`
       }
 
       const nonMirrored = enableFirst.filter((d) => !d.mirrorOf)
-      const shouldStage = disableLast.length > 0 || nonMirrored.length > 1
+      const mirrored = enableFirst.filter((d) => Boolean(d.mirrorOf))
 
       if (disableLast.length > 0 && enableFirst.length > 0) {
         // 1. Enable outputs at non-overlapping "auto" position before disabling outgoing outputs
@@ -426,7 +520,41 @@ end`
         for (const d of nonMirrored) {
           await this.evalMonitorRule(d)
         }
-      } else if (shouldStage) {
+      } else if (mirrored.length > 0 && nonMirrored.length > 0) {
+        // Avoid overlapping an outgoing 0x0 monitor (e.g. Externe seul -> Miroir):
+        // place non-mirrored source at "auto", wait for modeset if it was disabled,
+        // attach mirrors, then commit final coordinates and verify mirror attachment.
+        for (const d of nonMirrored) {
+          await this.evalMonitorRule(d, 'auto')
+        }
+        const sourceWasDisabled =
+          !previousSnapshot ||
+          nonMirrored.some((d) => previousSnapshot.find((p) => p.name === d.name)?.disabled)
+        if (sourceWasDisabled) {
+          await this.sleep(200)
+        }
+        for (const d of mirrored) {
+          await this.evalMonitorRule(d)
+        }
+        for (const d of nonMirrored) {
+          await this.evalMonitorRule(d)
+        }
+        try {
+          const live = await this.getMonitors()
+          const unattached = mirrored.filter((d) => {
+            const liveMatch = live.find((m) => m.name === d.name)
+            return Boolean(liveMatch && liveMatch.mirrorOf !== d.mirrorOf)
+          })
+          if (unattached.length > 0) {
+            await this.sleep(150)
+            for (const d of unattached) {
+              await this.evalMonitorRule(d)
+            }
+          }
+        } catch {
+          // Best-effort mirror attachment verification
+        }
+      } else if (nonMirrored.length > 1) {
         // Stage non-mirrored active displays away from overlapping previous rects before final placement
         const orderedNonMirrored = [...nonMirrored].sort((a, b) => a.x - b.x)
         let stageX = 20000
@@ -445,6 +573,7 @@ end`
 
       if (enableFirst.length > 0) {
         await this.syncWallpaperToOutputs(enableFirst, wallPath)
+        await this.restartShellWidgets()
         await this.finalizeHardwareCursorsAfterTransition(enableFirst, preCursorMode)
       }
     } catch (error) {
