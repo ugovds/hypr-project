@@ -145,4 +145,97 @@ describe('profiles store and matcher', () => {
     expect(onlyEdp.displays[0].name).toBe('eDP-1')
     expect(onlyEdp.displays[0].disabled).toBe(false)
   })
+
+  it('resolveProfileForMonitors rejects description match when both serials are non-empty and differ', () => {
+    const otherIiyama: DisplayConfig = {
+      ...iiyama,
+      description: 'Iiyama North America PL3480WQ',
+      serial: '999999',
+      width: 2560,
+      height: 1440
+    }
+    const profile = {
+      id: 'serial-check',
+      name: 'Serial Test',
+      mode: 'extend' as const,
+      displays: [
+        {
+          matchDescription: 'Iiyama North America PL3480WQ',
+          matchSerial: '1222535100116',
+          fallbackName: 'HDMI-A-1',
+          width: 3440,
+          height: 1440,
+          refreshRate: 60,
+          x: 0,
+          y: 0,
+          scale: 1,
+          transform: 0 as const,
+          disabled: false,
+          mirrorOf: null
+        }
+      ]
+    }
+    const res = resolveProfileForMonitors(profile, [edp, otherIiyama])
+    expect(res.matchedCount).toBe(0)
+    expect(res.displays.find((d) => d.name === 'HDMI-A-1')?.width).toBe(2560)
+  })
+
+  it('resolveProfileForMonitors clears mirrorOf when saved mirror source is missing', () => {
+    const profile = {
+      id: 'mirror-missing',
+      name: 'Mirror Missing',
+      mode: 'mirror' as const,
+      displays: [
+        {
+          matchDescription: 'Missing Source',
+          matchSerial: 'AAA',
+          fallbackName: 'HDMI-A-1',
+          width: 1920,
+          height: 1080,
+          refreshRate: 60,
+          x: 0,
+          y: 0,
+          scale: 1,
+          transform: 0 as const,
+          disabled: false,
+          mirrorOf: null
+        },
+        {
+          matchDescription: edp.description,
+          fallbackName: 'eDP-1',
+          width: 1920,
+          height: 1080,
+          refreshRate: 60,
+          x: 0,
+          y: 0,
+          scale: 1,
+          transform: 0 as const,
+          disabled: false,
+          mirrorOf: 'HDMI-A-1'
+        }
+      ]
+    }
+    const res = resolveProfileForMonitors(profile, [edp, projector])
+    expect(res.displays.find((d) => d.name === 'eDP-1')?.mirrorOf).toBeNull()
+  })
+
+  it('loadProfiles filters out malformed profile records missing numeric display fields', async () => {
+    const dir = await makeTempDir()
+    const path = join(dir, 'profiles.json')
+    await writeFile(
+      path,
+      JSON.stringify([
+        {
+          id: 'bad',
+          name: 'Broken',
+          mode: 'pc',
+          displays: [{ fallbackName: 'eDP-1', width: 'oops', height: 1080, refreshRate: 60, scale: null }]
+        }
+      ]),
+      'utf-8'
+    )
+    const loaded = await loadProfiles(path)
+    expect(loaded.some((p) => p.id === 'bad')).toBe(false)
+    expect(loaded).toHaveLength(3)
+  })
 })

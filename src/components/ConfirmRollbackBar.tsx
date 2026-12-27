@@ -13,6 +13,15 @@ export function ConfirmRollbackBar({ secondsLeft, onConfirm, onRevert }: Confirm
   useEffect(() => {
     if (!visible) return
     const handleKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"]')) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest('input, textarea, button, a, [role="button"], [role="dialog"]')
+      ) {
+        return
+      }
       if (e.key === 'Enter') {
         e.preventDefault()
         onConfirm()

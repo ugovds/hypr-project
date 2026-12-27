@@ -9,6 +9,7 @@ interface FloatingProfileBarProps {
   scrolledDown: boolean
   onSelectProfile: (id: string) => void
   onSaveProfile: (name: string) => Promise<void>
+  onRenameProfile: (id: string, nextName: string) => Promise<void>
   onDeleteProfile: (id: string) => Promise<void>
   onToggleScroll: () => void
 }
@@ -19,10 +20,12 @@ export function FloatingProfileBar({
   scrolledDown,
   onSelectProfile,
   onSaveProfile,
+  onRenameProfile,
   onDeleteProfile,
   onToggleScroll
 }: FloatingProfileBarProps) {
   const [saveOpen, setSaveOpen] = useState(false)
+  const [renaming, setRenaming] = useState<SavedProfile | null>(null)
 
   return (
     <>
@@ -37,7 +40,7 @@ export function FloatingProfileBar({
                   onClick={() => onSelectProfile(profile.id)}
                   className={`relative z-10 cursor-pointer whitespace-nowrap rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors sm:px-4 ${
                     isActive ? 'text-[#111216]' : 'text-[#A2A6B2] hover:text-white'
-                  } ${!profile.builtIn ? 'pr-7' : ''}`}
+                  } ${!profile.builtIn ? 'pr-11' : ''}`}
                 >
                   {isActive && (
                     <motion.span
@@ -49,19 +52,34 @@ export function FloatingProfileBar({
                   {profile.name}
                 </button>
                 {!profile.builtIn && (
-                  <button
-                    type="button"
-                    aria-label={`Supprimer le profil ${profile.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void onDeleteProfile(profile.id)
-                    }}
-                    className={`absolute right-2 z-20 cursor-pointer text-xs leading-none transition-colors ${
-                      isActive ? 'text-black/55 hover:text-black' : 'text-[#7A7F8B] hover:text-white'
-                    }`}
-                  >
-                    ×
-                  </button>
+                  <div className="absolute right-2 z-20 flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Renommer le profil ${profile.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRenaming(profile)
+                      }}
+                      className={`cursor-pointer text-xs leading-none transition-colors ${
+                        isActive ? 'text-black/55 hover:text-black' : 'text-[#7A7F8B] hover:text-white'
+                      }`}
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Supprimer le profil ${profile.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void onDeleteProfile(profile.id)
+                      }}
+                      className={`cursor-pointer text-xs leading-none transition-colors ${
+                        isActive ? 'text-black/55 hover:text-black' : 'text-[#7A7F8B] hover:text-white'
+                      }`}
+                    >
+                      ×
+                    </button>
+                  </div>
                 )}
               </div>
             )
@@ -91,6 +109,19 @@ export function FloatingProfileBar({
         open={saveOpen}
         onClose={() => setSaveOpen(false)}
         onSave={onSaveProfile}
+      />
+
+      <ProfileSavePopover
+        open={renaming !== null}
+        title="Renommer le profil"
+        description="Choisis un nouveau nom pour ce profil enregistré."
+        initialName={renaming?.name ?? ''}
+        onClose={() => setRenaming(null)}
+        onSave={async (nextName) => {
+          if (renaming) {
+            await onRenameProfile(renaming.id, nextName)
+          }
+        }}
       />
     </>
   )

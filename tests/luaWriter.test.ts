@@ -151,4 +151,13 @@ describe('luaWriter', () => {
     const afterSecond = await readFile(cfg, 'utf-8')
     expect(afterSecond.split(HYPR_MONITORS_HOOK_LINE).length - 1).toBe(1)
   })
+
+  it('formatMonitorRuleLua rejects non-finite numeric fields safely', () => {
+    expect(() =>
+      formatMonitorRuleLua({ ...hdmi, scale: Number.NaN })
+    ).toThrow(/invalide/i)
+    expect(() =>
+      formatMonitorRuleLua({ ...hdmi, width: -10 })
+    ).toThrow(/invalide/i)
+  })
 })

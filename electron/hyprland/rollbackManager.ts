@@ -12,14 +12,18 @@ export class RollbackManager {
   private secondsLeft = 0
   private previousSnapshot: DisplayConfig[] | null = null
   private callbacks: RollbackCallbacks | null = null
-  private reverting = false
+  private activeRevertPromise: Promise<DisplayConfig[] | null> | null = null
 
   constructor(durationSeconds = 15) {
     this.durationSeconds = durationSeconds
   }
 
   isPending(): boolean {
-    return this.previousSnapshot !== null
+    return this.previousSnapshot !== null || this.activeRevertPromise !== null
+  }
+
+  isReverting(): boolean {
+    return this.activeRevertPromise !== null
   }
 
   getPreviousSnapshot(): DisplayConfig[] | null {
@@ -49,6 +53,9 @@ export class RollbackManager {
   }
 
   confirm(): DisplayConfig[] | null {
+    if (this.activeRevertPromise !== null) {
+      return null
+    }
     this.clearTimer()
     const snapshot = this.previousSnapshot
     this.previousSnapshot = null
@@ -58,19 +65,21 @@ export class RollbackManager {
   }
 
   async revert(stillConnectedNames?: string[]): Promise<DisplayConfig[] | null> {
-    if (!this.previousSnapshot || this.reverting) {
+    if (this.activeRevertPromise) {
+      return this.activeRevertPromise
+    }
+    if (!this.previousSnapshot) {
       return null
     }
-    this.reverting = true
-    this.clearTimer()
 
+    this.clearTimer()
     const rawSnapshot = this.previousSnapshot
     const cbs = this.callbacks
     this.previousSnapshot = null
     this.callbacks = null
     this.secondsLeft = 0
 
-    try {
+    const task = (async (): Promise<DisplayConfig[] | null> => {
       const filtered = stillConnectedNames
         ? rawSnapshot.filter((d) => stillConnectedNames.includes(d.name))
         : rawSnapshot
@@ -79,13 +88,21 @@ export class RollbackManager {
         await cbs.onRevert(normalized)
       }
       return normalized
+    })()
+
+    this.activeRevertPromise = task
+    try {
+      return await task
     } finally {
-      this.reverting = false
+      this.activeRevertPromise = null
     }
   }
 
   async revertIfPending(stillConnectedNames?: string[]): Promise<DisplayConfig[] | null> {
-    if (!this.isPending()) return null
+    if (this.activeRevertPromise) {
+      return this.activeRevertPromise
+    }
+    if (!this.previousSnapshot) return null
     return this.revert(stillConnectedNames)
   }
 

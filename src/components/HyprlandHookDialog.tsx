@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+
 interface HyprlandHookDialogProps {
   open: boolean
   onConfirm: () => Promise<void>
@@ -5,6 +7,18 @@ interface HyprlandHookDialogProps {
 }
 
 export function HyprlandHookDialog({ open, onConfirm, onDismiss }: HyprlandHookDialogProps) {
+  useEffect(() => {
+    if (!open) return
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onDismiss()
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [open, onDismiss])
+
   if (!open) return null
 
   return (
@@ -13,6 +27,9 @@ export function HyprlandHookDialog({ open, onConfirm, onDismiss }: HyprlandHookD
       onClick={onDismiss}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Charger monitors.lua au démarrage"
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-2xl border border-white/15 bg-[#16171d] p-6 shadow-2xl"
       >

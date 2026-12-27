@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { WallpaperInfo } from '../../src/types/display'
 
 const execFileAsync = promisify(execFile)
+const MAX_WALLPAPER_BYTES = 25 * 1024 * 1024
 
 export function parseSwwwQuery(output: string): string | null {
   if (!output) return null
@@ -25,11 +26,20 @@ function detectMime(path: string, bytes: Buffer): string {
   if (ext === '.webp') return 'image/webp'
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
 
-  // Magic-byte sniffing for extensionless files such as .wallpaper_current
-  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
     return 'image/png'
   }
-  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') {
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
     return 'image/webp'
   }
   return 'image/jpeg'
@@ -39,6 +49,7 @@ export async function detectWallpaper(opts?: {
   runCommand?: (cmd: string, args: string[]) => Promise<string>
   fallbackPath?: string
   readFileBytes?: (p: string) => Promise<Buffer>
+  resizeImage?: (bytes: Buffer, mime: string) => { bytes: Buffer; mime: string }
 }): Promise<WallpaperInfo> {
   const runCommand =
     opts?.runCommand ??
@@ -48,34 +59,42 @@ export async function detectWallpaper(opts?: {
     })
   const fallbackPath =
     opts?.fallbackPath ?? join(homedir(), '.config/hypr/wallpaper_effects/.wallpaper_current')
-  const readFileBytes = opts?.readFileBytes ?? ((p: string) => readFile(p))
 
-  // 1. Try swww query first
+  const defaultRead = async (p: string) => {
+    const info = await stat(p)
+    if (info.size > MAX_WALLPAPER_BYTES) {
+      throw new Error('Wallpaper exceeds size limit')
+    }
+    return readFile(p)
+  }
+  const readFileBytes = opts?.readFileBytes ?? defaultRead
+
+  const encode = (source: 'swww' | 'fallback', path: string, rawBytes: Buffer): WallpaperInfo => {
+    const rawMime = detectMime(path, rawBytes)
+    const processed = opts?.resizeImage
+      ? opts.resizeImage(rawBytes, rawMime)
+      : { bytes: rawBytes, mime: rawMime }
+    return {
+      source,
+      path,
+      dataUrl: `data:${processed.mime};base64,${processed.bytes.toString('base64')}`
+    }
+  }
+
   try {
     const stdout = await runCommand('swww', ['query'])
     const foundPath = parseSwwwQuery(stdout)
     if (foundPath) {
       const bytes = await readFileBytes(foundPath)
-      const mime = detectMime(foundPath, bytes)
-      return {
-        source: 'swww',
-        path: foundPath,
-        dataUrl: `data:${mime};base64,${bytes.toString('base64')}`
-      }
+      return encode('swww', foundPath, bytes)
     }
   } catch {
     // Fall through to fallback path
   }
 
-  // 2. Fallback to cached Hyprland wallpaper
   try {
     const bytes = await readFileBytes(fallbackPath)
-    const mime = detectMime(fallbackPath, bytes)
-    return {
-      source: 'fallback',
-      path: fallbackPath,
-      dataUrl: `data:${mime};base64,${bytes.toString('base64')}`
-    }
+    return encode('fallback', fallbackPath, bytes)
   } catch {
     return { source: 'none', path: null, dataUrl: null }
   }

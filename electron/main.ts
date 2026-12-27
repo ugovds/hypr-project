@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage } from 'electron'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ApplyResult, DisplayConfig, HyprlandHookStatus, SavedProfile } from '../src/types/display'
@@ -25,6 +25,16 @@ let mainWindow: BrowserWindow | null = null
 let unsubscribeHotplug: (() => void) | null = null
 let lastAppliedDisplays: DisplayConfig[] | null = null
 let quittingAfterRevert = false
+let ipcQueue: Promise<unknown> = Promise.resolve()
+
+function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const next = ipcQueue.then(fn, fn)
+  ipcQueue = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
 
 function sendToWindow(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -41,13 +51,26 @@ async function getCurrentConnectedNames(): Promise<string[] | undefined> {
   }
 }
 
+function resizeWallpaperBytes(bytes: Buffer, mime: string): { bytes: Buffer; mime: string } {
+  try {
+    const img = nativeImage.createFromBuffer(bytes)
+    if (img.isEmpty()) return { bytes, mime }
+    const size = img.getSize()
+    if (size.width <= 1280) return { bytes, mime }
+    const resized = img.resize({ width: 1280, quality: 'good' })
+    return { bytes: resized.toJPEG(82), mime: 'image/jpeg' }
+  } catch {
+    return { bytes, mime }
+  }
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('displays:get', async (): Promise<DisplayConfig[]> => {
     return client.getMonitors()
   })
 
   ipcMain.handle('wallpaper:get', async () => {
-    return detectWallpaper()
+    return detectWallpaper({ resizeImage: resizeWallpaperBytes })
   })
 
   ipcMain.handle('profiles:get', async (): Promise<SavedProfile[]> => {
@@ -62,69 +85,89 @@ function registerIpcHandlers(): void {
     return deleteProfile(PROFILES_PATH, id)
   })
 
-  ipcMain.handle('displays:apply', async (_event, rawDisplays: DisplayConfig[]): Promise<ApplyResult> => {
-    const { displays } = validateAndNormalizeLayout(rawDisplays)
-    if (displays.length === 0) {
-      return { ok: false, error: 'Aucun écran détecté.' }
-    }
-
-    let previousSnapshot: DisplayConfig[]
-    try {
-      previousSnapshot = rollback.getPreviousSnapshot() ?? (await client.getMonitors())
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'Impossible de lire les écrans actuels.'
+  ipcMain.handle('displays:apply', (_event, rawDisplays: DisplayConfig[]): Promise<ApplyResult> =>
+    enqueue(async () => {
+      const { displays } = validateAndNormalizeLayout(rawDisplays)
+      if (displays.length === 0) {
+        return { ok: false, error: 'Aucun écran détecté.' }
       }
-    }
 
-    try {
-      await client.applyDisplays(displays, previousSnapshot)
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : 'Échec de l’application via hyprctl.'
+      const previousSnapshot = rollback.getPreviousSnapshot() ?? (await client.getMonitors().catch(() => null))
+      if (!previousSnapshot) {
+        return { ok: false, error: 'Impossible de lire les écrans actuels.' }
       }
-    }
 
-    lastAppliedDisplays = displays
-    rollback.begin(previousSnapshot, {
-      onTick: (secondsLeft) => sendToWindow('rollback:tick', secondsLeft),
-      onRevert: async (restored) => {
-        try {
-          const connected = await getCurrentConnectedNames()
-          const filtered = connected
-            ? restored.filter((d) => connected.includes(d.name))
-            : restored
-          const safe = validateAndNormalizeLayout(filtered).displays
-          await client.applyDisplays(safe)
-          lastAppliedDisplays = null
-          sendToWindow('rollback:completed', safe)
-        } catch {
-          lastAppliedDisplays = null
-          sendToWindow('rollback:completed', restored)
+      // Cancel any ticking timer before issuing hyprctl eval so it cannot race mid-apply
+      rollback.confirm()
+      lastAppliedDisplays = null
+
+      try {
+        await client.applyDisplays(displays, previousSnapshot)
+      } catch (error) {
+        sendToWindow('rollback:completed', previousSnapshot)
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : 'Échec de l’application via hyprctl.'
         }
       }
+
+      lastAppliedDisplays = displays
+      rollback.begin(previousSnapshot, {
+        onTick: (secondsLeft) => sendToWindow('rollback:tick', secondsLeft),
+        onRevert: async (restored) => {
+          // Clear synchronously before awaiting so concurrent confirm cannot persist stale state
+          lastAppliedDisplays = null
+          try {
+            const connected = await getCurrentConnectedNames()
+            const filtered = connected
+              ? restored.filter((d) => connected.includes(d.name))
+              : restored
+            const safe = validateAndNormalizeLayout(filtered).displays
+            await client.applyDisplays(safe)
+            sendToWindow('rollback:completed', safe)
+          } catch {
+            sendToWindow('rollback:tick', 0)
+          }
+        }
+      })
+
+      return { ok: true, rollbackSeconds: 15, pendingConfirm: true }
     })
+  )
 
-    return { ok: true, rollbackSeconds: 15, pendingConfirm: true }
-  })
+  ipcMain.handle('displays:confirm', () =>
+    enqueue(async () => {
+      if (!rollback.isPending() || rollback.isReverting() || !lastAppliedDisplays) {
+        return { ok: false, hookNeeded: false, error: 'Aucune configuration en attente de validation.' }
+      }
 
-  ipcMain.handle('displays:confirm', async (): Promise<{ ok: boolean; hookNeeded: boolean }> => {
-    const prev = rollback.confirm()
-    const target = lastAppliedDisplays ?? prev ?? (await client.getMonitors())
-    lastAppliedDisplays = null
-    await writeMonitorsLuaAtomic(MONITORS_LUA_PATH, target)
-    const hooked = await hasHyprlandMonitorsHook(HYPRLAND_LUA_PATH)
-    return { ok: true, hookNeeded: !hooked }
-  })
+      const target = lastAppliedDisplays
+      try {
+        await writeMonitorsLuaAtomic(MONITORS_LUA_PATH, target)
+      } catch (error) {
+        return {
+          ok: false,
+          hookNeeded: false,
+          error: error instanceof Error ? error.message : 'Échec de l’écriture de monitors.lua.'
+        }
+      }
 
-  ipcMain.handle('displays:revert', async (): Promise<DisplayConfig[]> => {
-    const connected = await getCurrentConnectedNames()
-    const restored = await rollback.revert(connected)
-    if (restored) return restored
-    return client.getMonitors()
-  })
+      rollback.confirm()
+      lastAppliedDisplays = null
+      const hooked = await hasHyprlandMonitorsHook(HYPRLAND_LUA_PATH)
+      return { ok: true, hookNeeded: !hooked, displays: target }
+    })
+  )
+
+  ipcMain.handle('displays:revert', (): Promise<DisplayConfig[]> =>
+    enqueue(async () => {
+      lastAppliedDisplays = null
+      const connected = await getCurrentConnectedNames()
+      const restored = await rollback.revert(connected)
+      if (restored) return restored
+      return client.getMonitors()
+    })
+  )
 
   ipcMain.handle('hook:status', async (): Promise<HyprlandHookStatus> => {
     const hooked = await hasHyprlandMonitorsHook(HYPRLAND_LUA_PATH)
@@ -165,6 +208,7 @@ function createWindow(): void {
     }
   })
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   mainWindow.on('closed', () => {
     if (unsubscribeHotplug) {
       unsubscribeHotplug()
@@ -202,6 +246,7 @@ app.on('before-quit', (event) => {
     quittingAfterRevert = true
     void (async () => {
       try {
+        lastAppliedDisplays = null
         const connected = await getCurrentConnectedNames()
         await rollback.revertIfPending(connected)
       } finally {

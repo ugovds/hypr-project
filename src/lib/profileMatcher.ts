@@ -68,7 +68,11 @@ function findMatchingLiveDisplay(
   }
 
   if (rule.matchDescription) {
-    const byDesc = available.find((d) => d.description === rule.matchDescription)
+    const byDesc = available.find((d) => {
+      if (d.description !== rule.matchDescription) return false
+      if (rule.matchSerial && d.serial && d.serial !== rule.matchSerial) return false
+      return true
+    })
     if (byDesc) return byDesc
   }
 
@@ -114,10 +118,11 @@ export function resolveProfileForMonitors(
     liveRef.mirrorOf = rule.mirrorOf
   }
 
-  // Remap mirrorOf targets to matched live connector names
+  // Remap mirrorOf only on matched displays and clear if the saved source was not matched
   for (const d of result) {
+    if (!matchedLiveNames.has(d.name)) continue
     if (d.mirrorOf) {
-      d.mirrorOf = ruleNameToLiveName.get(d.mirrorOf) ?? d.mirrorOf
+      d.mirrorOf = ruleNameToLiveName.get(d.mirrorOf) ?? null
     }
   }
 

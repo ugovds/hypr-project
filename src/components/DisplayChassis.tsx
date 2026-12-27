@@ -85,7 +85,7 @@ export function DisplayChassis({
         // Ignore release errors
       }
       if (moved && onDragDeltaEnd) {
-        const pxToLogical = Math.max(4, visualScaleForDrag * 0.14)
+        const pxToLogical = Math.max(0.01, (screenW / Math.max(1, display.width)) * visualScaleForDrag)
         onDragDeltaEnd((e.clientX - x) / pxToLogical, (e.clientY - y) / pxToLogical)
         return
       }
@@ -93,8 +93,14 @@ export function DisplayChassis({
     onSelect()
   }
 
+  const handlePointerCancel = () => {
+    dragStartRef.current = null
+    setDragOffset({ x: 0, y: 0 })
+  }
+
   const titleLabel = display.model && display.make ? `${display.make.split(' ')[0]} ${display.model}` : display.name
   const friendlyName = isLaptop ? 'Écran intégré' : titleLabel
+  const invScale = Math.max(0.25, visualScaleForDrag)
 
   return (
     <div
@@ -110,6 +116,7 @@ export function DisplayChassis({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => {
         setHovered(false)
@@ -117,7 +124,7 @@ export function DisplayChassis({
       }}
       className={`select-none flex flex-col items-center focus:outline-none ${draggable && !display.disabled ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}`}
       style={{
-        transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0) perspective(1100px) rotateX(${enableParallax ? tilt.rx.toFixed(2) : 0}deg) rotateY(${enableParallax ? tilt.ry.toFixed(2) : 0}deg)`,
+        transform: `translate3d(${dragOffset.x / invScale}px, ${dragOffset.y / invScale}px, 0) perspective(1100px) rotateX(${enableParallax ? tilt.rx.toFixed(2) : 0}deg) rotateY(${enableParallax ? tilt.ry.toFixed(2) : 0}deg)`,
         transition: dragStartRef.current ? 'none' : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)'
       }}
     >

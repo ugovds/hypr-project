@@ -224,7 +224,7 @@ export function StageCanvas({
             pinned={pinned}
             scrollProgress={scrollProgress}
             selected={selectedName === display.name}
-            draggable={mode === 'extend'}
+            draggable={mode === 'extend' && scrolledMode}
             showOverlay={scrolledMode && showWorkspaceOverlay}
             wallpaper={wallpaper}
             hoverPreview={hoverPreview}

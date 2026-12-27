@@ -96,4 +96,11 @@ describe('HyprlandClient', () => {
     expect(executed.length).toBeGreaterThanOrEqual(4)
     expect(executed.slice(-2).some((s) => s.includes('output = "eDP-1"'))).toBe(true)
   })
+
+  it('applyDisplays rejects non-ok hyprctl error outputs such as Couldn\'t or ERR', async () => {
+    const runner = vi.fn(async () => "Couldn't evaluate lua chunk")
+    const client = new HyprlandClient(runner)
+    const displays = parseHyprctlMonitorsJson(sampleJson)
+    await expect(client.applyDisplays([displays[0]])).rejects.toThrow(/Couldn't/i)
+  })
 })

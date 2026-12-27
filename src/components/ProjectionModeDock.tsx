@@ -6,6 +6,7 @@ interface ProjectionModeDockProps {
   mode: ProjectionMode
   dirty: boolean
   rollbackActive: boolean
+  interactive: boolean
   onSelectMode: (mode: ProjectionMode) => void
   onSwapExtend: () => void
   onApply: () => void
@@ -60,6 +61,7 @@ export function ProjectionModeDock({
   mode,
   dirty,
   rollbackActive,
+  interactive,
   onSelectMode,
   onSwapExtend,
   onApply,
@@ -67,12 +69,18 @@ export function ProjectionModeDock({
 }: ProjectionModeDockProps) {
   const opacity = useTransform(scrollProgress, [0, 0.36], [1, 0])
   const y = useTransform(scrollProgress, [0, 0.36], [0, 34])
+  const hidden = rollbackActive || !interactive
 
   return (
     <motion.div
-      style={{ opacity, y }}
+      style={{
+        opacity,
+        y,
+        visibility: rollbackActive ? 'hidden' : 'visible'
+      }}
+      aria-hidden={hidden}
       className={`absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2.5 px-4 pb-5 ${
-        rollbackActive ? 'pointer-events-none opacity-0' : ''
+        hidden ? 'pointer-events-none' : ''
       }`}
     >
       {mode === 'extend' && (

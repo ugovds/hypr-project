@@ -104,4 +104,32 @@ describe('RollbackManager', () => {
     expect(onRevert).toHaveBeenCalledTimes(1)
     expect(mgr.isPending()).toBe(false)
   })
+
+  it('keeps isPending true and awaits in-flight onRevert in revertIfPending', async () => {
+    let resolveRevert!: () => void
+    const revertGate = new Promise<void>((res) => {
+      resolveRevert = res
+    })
+    const onRevert = vi.fn(async () => {
+      await revertGate
+    })
+    const mgr = new RollbackManager(15)
+    mgr.begin([edp, hdmi], { onTick: () => {}, onRevert })
+
+    const first = mgr.revert()
+    expect(mgr.isPending()).toBe(true)
+
+    let secondDone = false
+    const second = mgr.revertIfPending().then((r) => {
+      secondDone = true
+      return r
+    })
+    await Promise.resolve()
+    expect(secondDone).toBe(false)
+
+    resolveRevert()
+    await Promise.all([first, second])
+    expect(secondDone).toBe(true)
+    expect(mgr.isPending()).toBe(false)
+  })
 })

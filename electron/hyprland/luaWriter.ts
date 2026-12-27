@@ -29,10 +29,29 @@ function formatHz(hz: number): string {
   return (Math.round(hz * 100) / 100).toFixed(2).replace(/\.?0+$/, '')
 }
 
+function assertValidDisplay(display: DisplayConfig): void {
+  if (
+    !Number.isFinite(display.width) ||
+    !Number.isFinite(display.height) ||
+    !Number.isFinite(display.refreshRate) ||
+    !Number.isFinite(display.x) ||
+    !Number.isFinite(display.y) ||
+    !Number.isFinite(display.scale) ||
+    display.width <= 0 ||
+    display.height <= 0 ||
+    display.refreshRate <= 0 ||
+    display.scale <= 0 ||
+    ![0, 1, 2, 3].includes(display.transform)
+  ) {
+    throw new Error(`Configuration d'écran invalide pour ${display.name}.`)
+  }
+}
+
 export function formatMonitorRuleLua(
   display: DisplayConfig,
   opts?: { useConnectorName?: boolean }
 ): string {
+  assertValidDisplay(display)
   const outputKey = opts?.useConnectorName ? display.name : selectMonitorOutputKey(display)
   const fields: string[] = [`    output = "${escapeLuaString(outputKey)}",`]
 
@@ -66,7 +85,7 @@ export async function writeMonitorsLuaAtomic(
   displays: DisplayConfig[]
 ): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp`
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
   const content = serializeMonitorsLua(displays)
   await writeFile(tmpPath, content, 'utf-8')
   await rename(tmpPath, filePath)
@@ -106,7 +125,7 @@ export async function installHyprlandMonitorsHook(hyprlandLuaPath: string): Prom
   const original = await readFile(hyprlandLuaPath, 'utf-8')
   const separator = original.endsWith('\n') ? '\n' : '\n\n'
   const appended = `${original}${separator}-- HyprProject persistent monitor layout\n${HYPR_MONITORS_HOOK_LINE}\n`
-  const tmpPath = `${hyprlandLuaPath}.tmp`
+  const tmpPath = `${hyprlandLuaPath}.${process.pid}.${Date.now()}.tmp`
   await writeFile(tmpPath, appended, 'utf-8')
   await rename(tmpPath, hyprlandLuaPath)
 

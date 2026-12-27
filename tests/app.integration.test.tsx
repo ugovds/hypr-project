@@ -28,7 +28,8 @@ function createMockTestApi() {
     getWallpaper: vi.fn(async () => MOCK_WALLPAPER),
     getProfiles: vi.fn(async () => profiles),
     saveProfile: vi.fn(async (p) => {
-      profiles = [...profiles, p]
+      const idx = profiles.findIndex((x) => x.id === p.id)
+      profiles = idx >= 0 ? profiles.map((x, i) => (i === idx ? p : x)) : [...profiles, p]
       return profiles
     }),
     deleteProfile: vi.fn(async (id) => {
@@ -131,5 +132,44 @@ describe('App integration', () => {
 
     await user.click(screen.getByRole('button', { name: /Activer au démarrage/i }))
     await waitFor(() => expect(api.installHyprlandHook).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not let ConfirmRollbackBar Enter/Escape hijack ProfileSavePopover input', async () => {
+    const user = userEvent.setup()
+    const { api } = createMockTestApi()
+    render(<App api={api} />)
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Appliquer' })[0]).toBeInTheDocument())
+
+    await user.click(screen.getAllByRole('button', { name: 'Appliquer' })[0])
+    await waitFor(() => expect(screen.getByText(/Retour auto dans 15 s/i)).toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Enregistrer un profil' }))
+    const input = screen.getByPlaceholderText(/Nom du profil/i)
+    await user.type(input, 'TestModal{Enter}')
+
+    await waitFor(() => expect(api.saveProfile).toHaveBeenCalledTimes(1))
+    expect(api.confirmLayout).not.toHaveBeenCalled()
+    expect(screen.getByText(/Retour auto dans 15 s/i)).toBeInTheDocument()
+  })
+
+  it('supports renaming a custom profile', async () => {
+    const user = userEvent.setup()
+    const { api } = createMockTestApi()
+    render(<App api={api} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enregistrer un profil' })).toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Enregistrer un profil' }))
+    await user.type(screen.getByPlaceholderText(/Nom du profil/i), 'Ancien Nom')
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }))
+    await waitFor(() => expect(screen.getByText('Ancien Nom')).toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Renommer le profil Ancien Nom' }))
+    const renameInput = screen.getByDisplayValue('Ancien Nom')
+    await user.clear(renameInput)
+    await user.type(renameInput, 'Nouveau Nom')
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }))
+
+    await waitFor(() => expect(screen.getByText('Nouveau Nom')).toBeInTheDocument())
+    expect(api.saveProfile).toHaveBeenCalledTimes(2)
   })
 })

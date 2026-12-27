@@ -148,6 +148,10 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
 
   const draftRef = useRef<DisplayConfig[]>([])
   draftRef.current = draft
+  const rollbackActiveRef = useRef<boolean>(false)
+  rollbackActiveRef.current = rollbackSeconds > 0
+  const selectedNameRef = useRef<string>('')
+  selectedNameRef.current = selectedName
 
   useEffect(() => {
     let cancelled = false
@@ -181,7 +185,10 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
 
     const unsubMonitors = api.onMonitorsChanged((live) => {
       const reconciled = reconcileHotplug(draftRef.current, live)
-      setDisplays(cloneDisplays(live))
+      // Do not overwrite the pre-apply baseline while a rollback countdown is active
+      if (!rollbackActiveRef.current) {
+        setDisplays(cloneDisplays(live))
+      }
       setDraft(reconciled.displays)
       if (reconciled.notice) setNotice(reconciled.notice)
       setSelectedName((prev) =>
@@ -217,40 +224,33 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
     setHoverPreview(null)
   }, [])
 
-  const setMode = useCallback(
-    (nextMode: ProjectionMode) => {
-      setActiveProfileId(null)
-      setHoverPreview(null)
-      setDraft((prev) => {
-        const res = applyProjectionMode(prev, nextMode, {
-          selectedExternalName: !isInternalOutput(selectedName) ? selectedName : undefined
-        })
-        if (res.notice) setNotice(res.notice)
-        else setNotice(null)
-        return res.displays
-      })
-    },
-    [selectedName]
-  )
+  const setMode = useCallback((nextMode: ProjectionMode) => {
+    setActiveProfileId(null)
+    setHoverPreview(null)
+    const curSelected = selectedNameRef.current
+    const res = applyProjectionMode(draftRef.current, nextMode, {
+      selectedExternalName: !isInternalOutput(curSelected) ? curSelected : undefined
+    })
+    draftRef.current = res.displays
+    setDraft(res.displays)
+    setNotice(res.notice ?? null)
+  }, [])
 
   const setMirrorSource = useCallback((sourceName: string) => {
     setActiveProfileId(null)
-    setDraft((prev) => {
-      const res = applyProjectionMode(prev, 'mirror', { mirrorSourceName: sourceName })
-      if (res.notice) setNotice(res.notice)
-      return res.displays
-    })
+    const res = applyProjectionMode(draftRef.current, 'mirror', { mirrorSourceName: sourceName })
+    draftRef.current = res.displays
+    setDraft(res.displays)
+    if (res.notice) setNotice(res.notice)
   }, [])
 
   const updateDisplay = useCallback((name: string, updater: (d: DisplayConfig) => DisplayConfig) => {
     setActiveProfileId(null)
-    setDraft((prev) => {
-      const next = prev.map((d) => (d.name === name ? updater(d) : d))
-      const normalized = validateAndNormalizeLayout(next)
-      if (normalized.notice) setNotice(normalized.notice)
-      else setNotice(null)
-      return normalized.displays
-    })
+    const next = draftRef.current.map((d) => (d.name === name ? updater(d) : d))
+    const normalized = validateAndNormalizeLayout(next)
+    draftRef.current = normalized.displays
+    setDraft(normalized.displays)
+    setNotice(normalized.notice ?? null)
   }, [])
 
   const setResolution = useCallback(
@@ -342,17 +342,19 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
     })
   }, [])
 
-  const loadProfile = useCallback((profileId: string) => {
-    const profile = profiles.find((p) => p.id === profileId)
-    if (!profile) return
-    setHoverPreview(null)
-    setActiveProfileId(profileId)
-    setDraft((prev) => {
-      const resolved = resolveProfileForMonitors(profile, prev)
+  const loadProfile = useCallback(
+    (profileId: string) => {
+      const profile = profiles.find((p) => p.id === profileId)
+      if (!profile) return
+      setHoverPreview(null)
+      setActiveProfileId(profileId)
+      const resolved = resolveProfileForMonitors(profile, draftRef.current)
+      draftRef.current = resolved.displays
+      setDraft(resolved.displays)
       setNotice(resolved.notice ?? null)
-      return resolved.displays
-    })
-  }, [profiles])
+    },
+    [profiles]
+  )
 
   const saveCurrentAsProfile = useCallback(
     async (name: string) => {
@@ -365,6 +367,19 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
       setNotice(`Profil « ${trimmed} » enregistré.`)
     },
     [api, draft, mode]
+  )
+
+  const renameProfile = useCallback(
+    async (id: string, nextName: string) => {
+      const trimmed = nextName.trim()
+      if (!trimmed) return
+      const existing = profiles.find((p) => p.id === id)
+      if (!existing) return
+      const updated = await api.saveProfile({ ...existing, name: trimmed })
+      setProfiles(updated)
+      setNotice(`Profil renommé en « ${trimmed} ».`)
+    },
+    [api, profiles]
   )
 
   const removeProfile = useCallback(
@@ -396,16 +411,22 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
   }, [api, draft])
 
   const confirmApply = useCallback(async () => {
-    const res = await api.confirmLayout()
-    if (res.ok) {
-      setDisplays(cloneDisplays(draft))
-      setRollbackSeconds(0)
-      setNotice('Configuration enregistrée dans monitors.lua.')
-      if (res.hookNeeded) {
-        setHookNeeded(true)
+    try {
+      const res = await api.confirmLayout()
+      if (res.ok) {
+        setDisplays(cloneDisplays(res.displays ?? draftRef.current))
+        setRollbackSeconds(0)
+        setNotice('Configuration enregistrée dans monitors.lua.')
+        if (res.hookNeeded) {
+          setHookNeeded(true)
+        }
+      } else {
+        setNotice(res.error ?? 'Impossible d’enregistrer monitors.lua.')
       }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Erreur lors de la confirmation.')
     }
-  }, [api, draft])
+  }, [api])
 
   const revertApply = useCallback(async () => {
     const restored = await api.revertLayout()
@@ -457,6 +478,7 @@ export function useProjectionState(injectedApi?: HyprProjectApi) {
     moveDisplayPosition,
     loadProfile,
     saveCurrentAsProfile,
+    renameProfile,
     removeProfile,
     resetDraft,
     setShowWorkspaceOverlay,

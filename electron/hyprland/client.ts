@@ -95,7 +95,7 @@ export class HyprlandClient {
   private async evalMonitorRule(display: DisplayConfig): Promise<void> {
     const lua = formatMonitorRuleLua(display, { useConnectorName: true })
     const output = await this.runner('hyprctl', ['eval', lua])
-    if (typeof output === 'string' && /^\s*(error|err:|lua error)/i.test(output)) {
+    if (typeof output === 'string' && /^\s*(err\b|error|lua error|failed|couldn't)/i.test(output)) {
       throw new Error(output.trim())
     }
   }

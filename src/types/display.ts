@@ -78,7 +78,7 @@ export interface HyprProjectApi {
   saveProfile: (profile: SavedProfile) => Promise<SavedProfile[]>
   deleteProfile: (id: string) => Promise<SavedProfile[]>
   applyLayout: (displays: DisplayConfig[]) => Promise<ApplyResult>
-  confirmLayout: () => Promise<{ ok: boolean; hookNeeded: boolean }>
+  confirmLayout: () => Promise<{ ok: boolean; hookNeeded: boolean; displays?: DisplayConfig[]; error?: string }>
   revertLayout: () => Promise<DisplayConfig[]>
   getHookStatus: () => Promise<HyprlandHookStatus>
   installHyprlandHook: () => Promise<{ ok: boolean; backupPath?: string; error?: string }>

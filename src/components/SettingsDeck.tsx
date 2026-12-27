@@ -9,6 +9,7 @@ interface SettingsDeckProps {
   selectedName: string
   mode: ProjectionMode
   showWorkspaceOverlay: boolean
+  interactive: boolean
   onSelectDisplay: (name: string) => void
   onSelectMode: (mode: ProjectionMode) => void
   onMirrorSourceChange: (name: string) => void
@@ -43,6 +44,7 @@ export function SettingsDeck({
   selectedName,
   mode,
   showWorkspaceOverlay,
+  interactive,
   onSelectDisplay,
   onSelectMode,
   onMirrorSourceChange,
@@ -84,7 +86,10 @@ export function SettingsDeck({
   return (
     <motion.div
       style={{ y, opacity, height: '60%' }}
-      className="settings-sheet absolute inset-x-0 bottom-0 z-25 flex flex-col justify-between overflow-y-auto rounded-t-[24px] px-5 pt-5 pb-6 sm:px-8"
+      aria-hidden={!interactive}
+      className={`settings-sheet absolute inset-x-0 bottom-0 z-25 flex flex-col justify-between overflow-y-auto rounded-t-[24px] px-5 pt-5 pb-6 sm:px-8 ${
+        interactive ? 'pointer-events-auto' : 'pointer-events-none'
+      }`}
     >
       <div className="mx-auto flex w-full max-w-[1060px] flex-col gap-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-4">

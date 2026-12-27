@@ -55,6 +55,7 @@ export function App({ api }: AppProps) {
             scrolledDown={scrolledDown}
             onSelectProfile={state.loadProfile}
             onSaveProfile={state.saveCurrentAsProfile}
+            onRenameProfile={state.renameProfile}
             onDeleteProfile={state.removeProfile}
             onToggleScroll={() => scrollToProgress(scrolledDown ? 0 : 1)}
           />
@@ -92,6 +93,7 @@ export function App({ api }: AppProps) {
             mode={state.mode}
             dirty={state.dirty}
             rollbackActive={state.rollbackSeconds > 0}
+            interactive={!scrolledDown}
             onSelectMode={state.setMode}
             onSwapExtend={state.swapExtendOrder}
             onApply={() => void state.applyDraft()}
@@ -105,6 +107,7 @@ export function App({ api }: AppProps) {
               selectedName={state.selectedName}
               mode={state.mode}
               showWorkspaceOverlay={state.showWorkspaceOverlay}
+              interactive={scrolledDown}
               onSelectDisplay={state.selectDisplay}
               onSelectMode={state.setMode}
               onMirrorSourceChange={state.setMirrorSource}
